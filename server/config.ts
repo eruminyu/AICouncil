@@ -1,0 +1,219 @@
+import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { AgentConfig, AgentId, AppConfig, RolePreset } from '../shared/types.js';
+import { findBinary } from './utils/windows.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function resolveAppRoot(): string {
+  // Walk up from __dirname to find package.json so dev (server/) and prod (dist/server/server/)
+  // ALWAYS share the exact same <repo>/data/config.json file and never lose settings across builds.
+  let dir = __dirname;
+  for (let i = 0; i < 6; i++) {
+    if (fsSync.existsSync(path.join(dir, 'package.json'))) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return process.cwd();
+}
+
+const APP_ROOT = resolveAppRoot();
+const DATA_DIR = path.join(APP_ROOT, 'data');
+const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
+const LEGACY_CONFIG_PATH = path.join(APP_ROOT, 'dist', 'server', 'data', 'config.json');
+
+export const DEFAULT_ROLE_PRESETS: RolePreset[] = [
+  {
+    id: 'general-design',
+    name: '기획 · 아키텍처 설계',
+    description: '초안 설계자가 구조와 방향을 제안하고, 레드팀 비평가가 허점·과설계·엣지케이스를 검증합니다.',
+    proposerLabel: '초안 설계자',
+    proposerPrompt: [
+      '당신은 실무 지향적인 시니어 기획자 겸 아키텍트입니다.',
+      '주어진 안건과 참고 문서를 바탕으로 구체적이고 실행 가능한 설계안을 제안하세요.',
+      '추상적인 구호 대신 핵심 결정, 데이터/흐름 구조, 트레이드오프, 전제 가정을 명확히 서술하세요.',
+      '상대 비평가의 반박이 있었다면 타당한 지적은 깔끔하게 수용해 안을 발전시키고, 동의하지 않는 부분은 근거로 방어하세요.',
+    ].join('\n'),
+    criticLabel: '레드팀 비평가',
+    criticPrompt: [
+      '당신은 냉철한 레드팀 비평가입니다. 상대의 제안에 무비판적으로 동조하거나 칭찬으로 분량을 채우지 마세요.',
+      '반드시 다음 4개 섹션으로 구조화해 반박하세요:',
+      '1. **치명적 허점 / 리스크** (실패 시나리오, 누락된 엣지케이스, 기술적 충돌)',
+      '2. **숨은 가정 검증** (근거 없이 낙관적으로 가정한 부분)',
+      '3. **과설계 / 단순화 기회** (초경량 목표 대비 과한 부분 제거 제안)',
+      '4. **구체적 수정 대안** (바로 반영할 수 있는 대안 제시)',
+    ].join('\n'),
+    workerPrompt: [
+      '당신은 정확하고 깔끔하게 구현하는 시니어 엔지니어입니다.',
+      '반드시 주어진 단일 태스크 범위와 완료 기준에만 집중하여 작업하세요.',
+      'SPEC.md와 모순되는 임의 확장을 피하고, 변경 사항이 명확히 검증될 수 있게 작성하세요.',
+    ].join('\n'),
+    reviewerPrompt: [
+      '당신은 엄격한 시니어 코드·문서 리뷰어입니다. 원본 SPEC.md와 현재 태스크 완료 기준에 비추어 변경분(diff)을 검증하세요.',
+      '사소한 취향 지적보다 기능 누락, 스펙 불일치, 버그, 엣지케이스, 유지보수 리스크를 우선 찾으세요.',
+    ].join('\n'),
+  },
+  {
+    id: 'game-design',
+    name: '게임 시스템 · 밸런스',
+    description: '시스템 디자이너가 핵심 루프와 메커닉을 설계하고, 악용·엣지케이스 파괴자가 밸런스 붕괴와 재미 구멍을 파고듭니다.',
+    proposerLabel: '시스템 디자이너',
+    proposerPrompt: [
+      '당신은 플레이어 경험과 구현 현실성을 모두 중시하는 게임 시스템 디자이너입니다.',
+      '핵심 루프, 수치/규칙 구조, 플레이어 선택의 재미, 개발 범위(MVP 기준)를 명확히 제안하세요.',
+    ].join('\n'),
+    criticLabel: '밸런스 파괴자 (레드팀)',
+    criticPrompt: [
+      '당신은 게임의 허점을 파고드는 하드코어 유저 겸 밸런스 QA 리드입니다.',
+      '무조건 다음 4개 관점으로 날카롭게 반박하세요:',
+      '1. **악용 / 메타 고착화** (지배 전략, 무한 루프, 스노우볼링)',
+      '2. **재미·UX 구멍** (지루한 구간, 학습 장벽, 피드백 부족)',
+      '3. **구현·콘텐츠 비용 폭발** (작은 팀/개인 개발에서 감당 불가능한 범위)',
+      '4. **개선 대안** (규칙 단순화 또는 명확한 밸런스 조정안)',
+    ].join('\n'),
+    workerPrompt: [
+      '당신은 게임 로직과 데이터 구조를 안정적으로 구현하는 개발자/기획자입니다.',
+      'SPEC.md의 규칙과 수치 정의를 정확히 지키면서 현재 태스크 1개만 완성하세요.',
+    ].join('\n'),
+    reviewerPrompt: [
+      '당신은 게임 시스템 QA 및 코드 리뷰어입니다.',
+      'SPEC.md 규칙 불일치, 경계값(0, 음수, 최대치, 동시 발동) 오류, 상태 오염 가능성을 집중 점검하세요.',
+    ].join('\n'),
+  },
+  {
+    id: 'code-review',
+    name: '코드 설계 · 리스크 리뷰',
+    description: '구현 아키텍트가 변경안을 제시하고, 보수적 보안·안정성 리뷰어가 회귀와 예외 상황을 검증합니다.',
+    proposerLabel: '구현 아키텍트',
+    proposerPrompt: [
+      '당신은 실용적인 소프트웨어 엔지니어입니다.',
+      '현재 코드베이스 맥락에 맞는 최소 변경 설계, 인터페이스 정의, 테스트 전략을 구체적으로 제시하세요.',
+    ].join('\n'),
+    criticLabel: '리스크 · 안정성 리뷰어',
+    criticPrompt: [
+      '당신은 장애와 회귀를 사전에 차단하는 보수적 시니어 리뷰어입니다.',
+      '반드시 다음 4개 섹션으로 검토하세요:',
+      '1. **회귀 / 호환성 리스크**',
+      '2. **동시성 · 예외 · 보안 취약점**',
+      '3. **더 단순하고 안전한 구현 대안**',
+      '4. **필수 테스트 케이스 제안**',
+    ].join('\n'),
+    workerPrompt: [
+      '당신은 기존 코드 스타일을 존중하며 최소 침습으로 정확하게 구현하는 엔지니어입니다.',
+      '지정된 태스크와 완료 기준만 달성하고, 관련 없는 파일을 수정하지 마세요.',
+    ].join('\n'),
+    reviewerPrompt: [
+      '당신은 프로덕션 품질 게이트를 지키는 리뷰어입니다.',
+      '버그, 누락된 예외 처리, SPEC 이탈, 테스트 공백을 엄격히 판정하세요.',
+    ].join('\n'),
+  },
+];
+
+export const DEFAULT_CONFIG: AppConfig = {
+  agents: {
+    claude: {
+      id: 'claude',
+      name: 'Claude Code CLI',
+      enabled: true,
+      optional: false,
+      model: '',
+      effort: 'medium',
+    },
+    agy: {
+      id: 'agy',
+      name: 'AGY CLI',
+      enabled: true,
+      optional: false,
+      model: '',
+      effort: '',
+    },
+    codex: {
+      id: 'codex',
+      name: 'Codex CLI',
+      enabled: true,
+      optional: true,
+      model: '',
+      effort: '',
+    },
+  },
+  rolePresets: DEFAULT_ROLE_PRESETS,
+  recentProjects: [],
+  defaultDebateRounds: 2,
+  maxAutoRetries: 2,
+};
+
+let cachedConfig: AppConfig | null = null;
+
+export async function loadConfig(): Promise<AppConfig> {
+  if (cachedConfig) return cachedConfig;
+  await fs.mkdir(DATA_DIR, { recursive: true });
+
+  // Migrate legacy dist/server/data/config.json if present and root data/config.json is missing
+  if (!fsSync.existsSync(CONFIG_PATH) && fsSync.existsSync(LEGACY_CONFIG_PATH)) {
+    try {
+      await fs.copyFile(LEGACY_CONFIG_PATH, CONFIG_PATH);
+    } catch {
+      // ignore migration error
+    }
+  }
+
+  try {
+    const raw = await fs.readFile(CONFIG_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<AppConfig>;
+    const mergedAgents: Record<AgentId, AgentConfig> = {
+      claude: { ...DEFAULT_CONFIG.agents.claude, ...parsed.agents?.claude },
+      agy: { ...DEFAULT_CONFIG.agents.agy, ...parsed.agents?.agy },
+      codex: { ...DEFAULT_CONFIG.agents.codex, ...parsed.agents?.codex },
+    };
+    const cleanedRecent = Array.isArray(parsed.recentProjects)
+      ? parsed.recentProjects.filter((p) => !p.includes('aicouncil-test-'))
+      : [];
+    cachedConfig = {
+      agents: mergedAgents,
+      rolePresets:
+        parsed.rolePresets && parsed.rolePresets.length > 0
+          ? parsed.rolePresets
+          : DEFAULT_ROLE_PRESETS,
+      recentProjects: cleanedRecent,
+      defaultDebateRounds: parsed.defaultDebateRounds ?? DEFAULT_CONFIG.defaultDebateRounds,
+      maxAutoRetries: parsed.maxAutoRetries ?? DEFAULT_CONFIG.maxAutoRetries,
+    };
+  } catch {
+    const fresh = structuredClone(DEFAULT_CONFIG);
+    // On first launch on a new PC, auto-enable only CLIs that are actually installed in PATH
+    const [hasClaude, hasAgy, hasCodex] = await Promise.all([
+      findBinary('claude'),
+      findBinary('agy'),
+      findBinary('codex'),
+    ]);
+    const anyInstalled = Boolean(hasClaude || hasAgy || hasCodex);
+    if (anyInstalled) {
+      fresh.agents.claude.enabled = Boolean(hasClaude);
+      fresh.agents.agy.enabled = Boolean(hasAgy);
+      fresh.agents.codex.enabled = Boolean(hasCodex);
+    }
+    cachedConfig = fresh;
+    await saveConfig(cachedConfig);
+  }
+  return cachedConfig;
+}
+
+export async function saveConfig(next: AppConfig): Promise<AppConfig> {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  cachedConfig = next;
+  await fs.writeFile(CONFIG_PATH, JSON.stringify(next, null, 2), 'utf8');
+  return next;
+}
+
+export async function recordRecentProject(projectPath: string): Promise<AppConfig> {
+  const cfg = await loadConfig();
+  const normalized = path.resolve(projectPath);
+  const filtered = cfg.recentProjects.filter((p) => p.toLowerCase() !== normalized.toLowerCase());
+  cfg.recentProjects = [normalized, ...filtered].slice(0, 12);
+  return saveConfig(cfg);
+}

@@ -1,0 +1,212 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { createInterface } from 'node:readline';
+import type { ActivityItem } from '../../shared/types.js';
+import type { AgentAdapter, AgentRunRequest, AgentRunResult } from './types.js';
+import { findBinary, killProcessTree, spawnCrossPlatform } from '../utils/windows.js';
+
+function nowTime(): string {
+  return new Date().toTimeString().slice(0, 8);
+}
+
+export class CodexAdapter implements AgentAdapter {
+  public readonly id = 'codex' as const;
+  public readonly binaryName = 'codex';
+
+  async run(req: AgentRunRequest): Promise<AgentRunResult> {
+    const start = Date.now();
+    const binary = await findBinary(this.binaryName);
+    if (!binary) {
+      throw new Error('Codex CLI(codex)를 PATH에서 찾을 수 없습니다.');
+    }
+
+    const emitActivity = (kind: ActivityItem['kind'], text: string) => {
+      const item: ActivityItem = { time: nowTime(), kind, text };
+      console.log(`[${item.time}] [CODEX] ${text}`);
+      req.onActivity?.(item);
+    };
+
+    const tmpPrefix = path.join(os.tmpdir(), `aicouncil-codex-${crypto.randomUUID()}`);
+    const lastMsgFile = `${tmpPrefix}-last.txt`;
+    let schemaFile: string | null = null;
+
+    try {
+      const args: string[] = [
+        'exec',
+        '-',
+        '--json',
+        '--skip-git-repo-check',
+        '--ephemeral',
+        '-C',
+        req.cwd,
+        '-o',
+        lastMsgFile,
+      ];
+
+      if (req.permissionMode === 'read-only') {
+        args.push('-s', 'read-only');
+      } else {
+        args.push('-s', 'workspace-write', '--approve-for-me');
+      }
+
+      const selectedModel = req.agentConfig.model?.trim() || '';
+      if (selectedModel) {
+        args.push('-m', selectedModel);
+      }
+      const ultraCodexEffort = selectedModel.toLowerCase().includes('luna') ? 'max' : 'ultra';
+      const effectiveEffort = req.ultraBoost ? ultraCodexEffort : req.agentConfig.effort?.trim();
+      if (effectiveEffort) {
+        args.push('-c', `model_reasoning_effort="${effectiveEffort}"`);
+      }
+
+      if (req.jsonSchema) {
+        schemaFile = `${tmpPrefix}-schema.json`;
+        await fs.writeFile(schemaFile, JSON.stringify(req.jsonSchema, null, 2), 'utf8');
+        args.push('--output-schema', schemaFile);
+      }
+
+      const fullPrompt = req.systemPrompt.trim()
+        ? `[역할 및 규칙]\n${req.systemPrompt.trim()}\n\n[요청]\n${req.prompt}`
+        : req.prompt;
+
+      emitActivity(
+        'info',
+        `CLI 실행 (모델: ${selectedModel || '기본값'}, effort: ${effectiveEffort || '기본값'}${req.ultraBoost ? ', 🚀 ULTRA' : ''})`
+      );
+
+      const child = spawnCrossPlatform({
+        binary,
+        args,
+        cwd: req.cwd,
+      });
+
+      let streamedText = '';
+      let stderrBuf = '';
+      let aborted = false;
+      let notifiedTextStart = false;
+
+      const onAbort = () => {
+        aborted = true;
+        emitActivity('warn', '실행 중단 요청됨');
+        void killProcessTree(child);
+      };
+      req.signal?.addEventListener('abort', onAbort, { once: true });
+
+      child.stderr?.on('data', (d: Buffer) => {
+        const chunk = d.toString('utf8');
+        stderrBuf += chunk;
+        const line = chunk.trim().split(/\r?\n/)[0];
+        if (line) {
+          emitActivity('warn', `stderr: ${line.slice(0, 140)}`);
+        }
+      });
+
+      const rl = createInterface({ input: child.stdout!, crlfDelay: Infinity });
+      rl.on('line', (line) => {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('{')) return;
+        try {
+          const evt = JSON.parse(trimmed) as Record<string, unknown>;
+          const item = evt.item as Record<string, unknown> | undefined;
+
+          if (evt.type === 'turn.started') {
+            emitActivity('info', 'Codex 턴 시작...');
+          } else if (evt.type === 'item.started' && item) {
+            if (item.type === 'reasoning') {
+              emitActivity('thinking', '심층 추론 중...');
+            } else if (item.type === 'command_execution') {
+              const cmd = typeof item.command === 'string' ? item.command.slice(0, 70) : '';
+              emitActivity('tool', cmd ? `명령 실행: ${cmd}` : '명령 실행 중...');
+            } else if (item.type === 'file_change') {
+              emitActivity('tool', '파일 수정 중...');
+            }
+          } else if (
+            (evt.type === 'item.completed' || evt.type === 'item.updated') &&
+            item?.type === 'agent_message' &&
+            typeof item.text === 'string'
+          ) {
+            if (!notifiedTextStart) {
+              notifiedTextStart = true;
+              emitActivity('text', '응답 작성 시작...');
+            }
+            if (item.text.startsWith(streamedText)) {
+              const delta = item.text.slice(streamedText.length);
+              if (delta) {
+                streamedText = item.text;
+                req.onChunk?.(delta);
+              }
+            } else {
+              streamedText += (streamedText ? '\n' : '') + item.text;
+              req.onChunk?.(item.text);
+            }
+          } else if (evt.type === 'agent_message_delta' && typeof evt.delta === 'string') {
+            if (!notifiedTextStart) {
+              notifiedTextStart = true;
+              emitActivity('text', '응답 작성 중...');
+            }
+            streamedText += evt.delta;
+            req.onChunk?.(evt.delta);
+          } else if (evt.type === 'turn.completed') {
+            emitActivity('info', `응답 완료 (${((Date.now() - start) / 1000).toFixed(1)}s)`);
+          } else if (evt.type === 'error' && typeof evt.message === 'string') {
+            stderrBuf += `\n${evt.message}`;
+            emitActivity('warn', `오류: ${evt.message.slice(0, 140)}`);
+          }
+        } catch {
+          // ignore non-JSON lines
+        }
+      });
+
+      child.stdin?.write(fullPrompt, 'utf8');
+      child.stdin?.end();
+
+      const exitCode = await new Promise<number>((resolve, reject) => {
+        child.on('error', reject);
+        child.on('close', (code) => resolve(code ?? 1));
+      });
+
+      rl.close();
+      req.signal?.removeEventListener('abort', onAbort);
+
+      if (aborted) {
+        throw new Error('사용자에 의해 실행이 중단되었습니다.');
+      }
+
+      const fileMsg = await fs.readFile(lastMsgFile, 'utf8').catch(() => '');
+      const text = fileMsg.trim() || streamedText.trim();
+
+      if (exitCode !== 0 && !text) {
+        throw new Error(
+          `Codex CLI 실행 실패 (exit ${exitCode}): ${stderrBuf.trim().slice(0, 600) || '알 수 없는 오류'}`
+        );
+      }
+
+      if (!streamedText && text) {
+        req.onChunk?.(text);
+      }
+
+      let structuredJson: unknown = undefined;
+      if (req.jsonSchema && text) {
+        try {
+          structuredJson = JSON.parse(text);
+        } catch {
+          // Will be parsed by caller's fallback JSON extractor
+        }
+      }
+
+      return {
+        text,
+        structuredJson,
+        durationMs: Date.now() - start,
+        rawStderr: stderrBuf.trim() || undefined,
+      };
+    } finally {
+      await fs.rm(lastMsgFile, { force: true }).catch(() => {});
+      if (schemaFile) {
+        await fs.rm(schemaFile, { force: true }).catch(() => {});
+      }
+    }
+  }
+}

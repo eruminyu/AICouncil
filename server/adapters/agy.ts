@@ -1,0 +1,249 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { createInterface } from 'node:readline';
+import type { ActivityItem } from '../../shared/types.js';
+import type { AgentAdapter, AgentRunRequest, AgentRunResult } from './types.js';
+import { findBinary, killProcessTree, spawnCrossPlatform } from '../utils/windows.js';
+import { COUNCIL_DIR_NAME } from '../workspace/files.js';
+
+const MAX_INLINE_PROMPT_CHARS = 18_000;
+
+function nowTime(): string {
+  return new Date().toTimeString().slice(0, 8);
+}
+
+export class AgyAdapter implements AgentAdapter {
+  public readonly id = 'agy' as const;
+  public readonly binaryName = 'agy';
+
+  async run(req: AgentRunRequest): Promise<AgentRunResult> {
+    const start = Date.now();
+    const binary = await findBinary(this.binaryName);
+    if (!binary) {
+      throw new Error('AGY CLI(agy)를 PATH에서 찾을 수 없습니다.');
+    }
+
+    const emitActivity = (kind: ActivityItem['kind'], text: string) => {
+      const item: ActivityItem = { time: nowTime(), kind, text };
+      console.log(`[${item.time}] [AGY] ${text}`);
+      req.onActivity?.(item);
+    };
+
+    const ultraPrefix = req.ultraBoost
+      ? req.permissionMode === 'read-only'
+        ? '[ULTRA BOOST 활성화: 최고 추론 강도로 다각도 심층 분석하고, 필요 시 읽기 전용 탐색 도구/서브에이전트를 활용해 누락된 엣지케이스와 구조적 리스크를 철저히 검증하세요.]\n\n'
+        : '[ULTRA BOOST 활성화: 최고 추론 강도로 전략을 세우고, 복잡한 작업은 서브에이전트/워크플로우와 철저한 자가 검증을 거쳐 높은 완성도로 구현하세요.]\n\n'
+      : '';
+
+    const fullPrompt = req.systemPrompt.trim()
+      ? `${ultraPrefix}[역할 및 규칙]\n${req.systemPrompt.trim()}\n\n[요청]\n${req.prompt}`
+      : `${ultraPrefix}${req.prompt}`;
+
+    let promptTempFile: string | null = null;
+    let schemaTempFile: string | null = null;
+
+    try {
+      let promptArg = fullPrompt;
+      if (fullPrompt.length > MAX_INLINE_PROMPT_CHARS) {
+        const tmpDir = path.join(req.cwd, COUNCIL_DIR_NAME, '.tmp');
+        await fs.mkdir(tmpDir, { recursive: true });
+        promptTempFile = path.join(tmpDir, `agy-prompt-${crypto.randomUUID()}.md`);
+        await fs.writeFile(promptTempFile, fullPrompt, 'utf8');
+        promptArg = `다음 파일에 적힌 전체 지시와 컨텍스트를 먼저 읽고 그대로 수행하세요: ${promptTempFile}`;
+      }
+
+      const args: string[] = [
+        '--output-format',
+        'stream-json',
+        '--print-timeout',
+        '10m',
+      ];
+
+      if (req.permissionMode === 'read-only') {
+        args.push('--mode', 'plan', '--sandbox');
+      } else {
+        args.push('--mode', 'auto');
+      }
+
+      const EFFORT_SUFFIX_RE = /-(low|medium|high|xhigh|max)$/i;
+      let selectedModel = req.agentConfig.model?.trim() || '';
+      const hasEmbeddedEffort = EFFORT_SUFFIX_RE.test(selectedModel);
+
+      if (selectedModel) {
+        args.push('--model', selectedModel);
+      }
+
+      // AGY model IDs like "gemini-4-neon-xhigh" already embed the effort level and reject
+      // a conflicting --effort flag. Only pass --effort when the model does not embed one.
+      const effectiveEffort = hasEmbeddedEffort
+        ? ''
+        : req.ultraBoost
+          ? 'max'
+          : req.agentConfig.effort?.trim() || '';
+      if (effectiveEffort) {
+        args.push('--effort', effectiveEffort);
+      }
+      if (req.jsonSchema) {
+        schemaTempFile = path.join(os.tmpdir(), `aicouncil-agy-schema-${crypto.randomUUID()}.json`);
+        await fs.writeFile(schemaTempFile, JSON.stringify(req.jsonSchema, null, 2), 'utf8');
+        args.push('--json-schema', schemaTempFile);
+      }
+      if (req.extraReadDirs && req.extraReadDirs.length > 0) {
+        for (const dir of req.extraReadDirs) {
+          args.push('--add-dir', dir);
+        }
+      }
+
+      args.push(`-p=${promptArg}`);
+
+      emitActivity(
+        'info',
+        `CLI 실행 (모델: ${selectedModel || '기본값'}, effort: ${effectiveEffort || '기본값'}${req.ultraBoost ? ', 🚀 ULTRA' : ''})`
+      );
+
+      const child = spawnCrossPlatform({
+        binary,
+        args,
+        cwd: req.cwd,
+      });
+
+      child.stdin?.end();
+
+      let streamedText = '';
+      let finalResultText = '';
+      let sessionId: string | undefined;
+      let stderrBuf = '';
+      let errorFromResult = '';
+      let aborted = false;
+      let notifiedTextStart = false;
+      const seenSteps = new Set<string>();
+
+      const onAbort = () => {
+        aborted = true;
+        emitActivity('warn', '실행 중단 요청됨');
+        void killProcessTree(child);
+      };
+      req.signal?.addEventListener('abort', onAbort, { once: true });
+
+      child.stderr?.on('data', (d: Buffer) => {
+        const chunk = d.toString('utf8');
+        stderrBuf += chunk;
+        const line = chunk.trim().split(/\r?\n/)[0];
+        if (line) {
+          emitActivity('warn', `stderr: ${line.slice(0, 140)}`);
+        }
+      });
+
+      const rl = createInterface({ input: child.stdout!, crlfDelay: Infinity });
+      rl.on('line', (line) => {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('{')) return;
+        try {
+          const evt = JSON.parse(trimmed) as Record<string, unknown>;
+          if (typeof evt.conversation_id === 'string') {
+            sessionId = evt.conversation_id;
+          }
+
+          if (evt.event === 'init') {
+            emitActivity('info', 'AGY 세션 초기화 완료 — 요청 분석 중...');
+          } else if (evt.event === 'step_update') {
+            const su = evt.step_update as Record<string, unknown> | undefined;
+            const stepType = typeof su?.step_type === 'string' ? su.step_type : '';
+            const stepIdx = typeof su?.step_index === 'number' ? su.step_index : -1;
+            const stepKey = `${stepIdx}:${stepType}`;
+
+            if (stepType === 'agent_response') {
+              if (typeof su?.text_delta === 'string' && su.text_delta) {
+                if (!notifiedTextStart) {
+                  notifiedTextStart = true;
+                  emitActivity('text', '응답 작성 시작...');
+                }
+                streamedText += su.text_delta;
+                req.onChunk?.(su.text_delta);
+              }
+            } else if (stepType && stepType !== 'user_input' && !seenSteps.has(stepKey)) {
+              seenSteps.add(stepKey);
+              const toolName = typeof su?.tool_name === 'string' ? su.tool_name : '';
+              if (stepType.includes('think') || stepType.includes('reason')) {
+                emitActivity('thinking', '심층 추론 중...');
+              } else if (toolName) {
+                emitActivity('tool', `도구 실행: ${toolName}`);
+              } else {
+                emitActivity('tool', `단계 진행: ${stepType}`);
+              }
+            }
+          } else if (evt.event === 'result') {
+            const res = evt.result as Record<string, unknown> | undefined;
+            if (typeof res?.conversation_id === 'string') {
+              sessionId = res.conversation_id;
+            }
+            if (typeof res?.response === 'string') {
+              finalResultText = res.response;
+            }
+            if (res?.status === 'ERROR' && typeof res.error === 'string') {
+              errorFromResult = res.error;
+              emitActivity('warn', `오류: ${res.error.slice(0, 140)}`);
+            } else {
+              const dur =
+                typeof res?.duration_seconds === 'number'
+                  ? res.duration_seconds.toFixed(1)
+                  : ((Date.now() - start) / 1000).toFixed(1);
+              emitActivity('info', `응답 완료 (${dur}s)`);
+            }
+          }
+        } catch {
+          // ignore non-JSON output
+        }
+      });
+
+      const exitCode = await new Promise<number>((resolve, reject) => {
+        child.on('error', reject);
+        child.on('close', (code) => resolve(code ?? 1));
+      });
+
+      rl.close();
+      req.signal?.removeEventListener('abort', onAbort);
+
+      if (aborted) {
+        throw new Error('사용자에 의해 실행이 중단되었습니다.');
+      }
+
+      const text = (finalResultText || streamedText).trim();
+      if ((exitCode !== 0 || errorFromResult) && !text) {
+        throw new Error(
+          `AGY CLI 실행 실패 (exit ${exitCode}): ${errorFromResult || stderrBuf.trim().slice(0, 600) || '알 수 없는 오류'}`
+        );
+      }
+
+      if (!streamedText && text) {
+        req.onChunk?.(text);
+      }
+
+      let structuredJson: unknown = undefined;
+      if (req.jsonSchema && text) {
+        try {
+          structuredJson = JSON.parse(text);
+        } catch {
+          // caller fallback parser will handle wrapped JSON
+        }
+      }
+
+      return {
+        text,
+        structuredJson,
+        sessionId,
+        durationMs: Date.now() - start,
+        rawStderr: stderrBuf.trim() || undefined,
+      };
+    } finally {
+      if (promptTempFile) {
+        await fs.rm(promptTempFile, { force: true }).catch(() => {});
+      }
+      if (schemaTempFile) {
+        await fs.rm(schemaTempFile, { force: true }).catch(() => {});
+      }
+    }
+  }
+}
