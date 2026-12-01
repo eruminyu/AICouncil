@@ -144,6 +144,13 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommandDef[] = [
     modes: ['relay'],
   },
   {
+    command: '/usage',
+    label: '모델별 실시간 사용량 보기',
+    description: '오늘/주간/누적 모델별 토큰·호출 수·비용 및 실시간 사용량 대시보드를 엽니다.',
+    category: 'action',
+    source: 'builtin',
+  },
+  {
     command: '/settings',
     label: '에이전트 · 모델 설정 열기',
     description: 'Claude / AGY / Codex 모델 및 추론 강도(Effort) 설정 모달을 엽니다.',

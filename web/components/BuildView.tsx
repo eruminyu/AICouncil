@@ -22,6 +22,7 @@ import type {
   SlashCommandDef,
 } from '../../shared/types';
 import { resolveSlashInput } from '../utils/slashCommands';
+import { formatTokens, formatUsageTooltip } from '../utils/usageFormat';
 import { MarkdownView } from './MarkdownView';
 import { DiffViewer } from './DiffViewer';
 import { ActivityFeed, ElapsedTimer } from './ActivityFeed';
@@ -45,6 +46,7 @@ interface BuildViewProps {
   onSwitchToDebate: () => void;
   onRunInShell: (command: string, shell?: HostShellKind) => void;
   onOpenSettings: () => void;
+  onOpenUsage: () => void;
 }
 
 function AttemptCard({
@@ -117,6 +119,22 @@ function AttemptCard({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {attempt.workerUsage && attempt.workerUsage.totalTokens > 0 && (
+            <span
+              className={`usage-token-pill ${attempt.workerUsage.isLive ? 'is-live' : ''}`}
+              title={`[Worker]\n${formatUsageTooltip(attempt.workerUsage)}`}
+            >
+              W {formatTokens(attempt.workerUsage.totalTokens)}
+            </span>
+          )}
+          {attempt.reviewerUsage && attempt.reviewerUsage.totalTokens > 0 && (
+            <span
+              className={`usage-token-pill ${attempt.reviewerUsage.isLive ? 'is-live' : ''}`}
+              title={`[Reviewer]\n${formatUsageTooltip(attempt.reviewerUsage)}`}
+            >
+              R {formatTokens(attempt.reviewerUsage.totalTokens)}
+            </span>
+          )}
           <ElapsedTimer
             startedAt={attempt.createdAt}
             active={
@@ -271,6 +289,7 @@ export function BuildView({
   onSwitchToDebate,
   onRunInShell,
   onOpenSettings,
+  onOpenUsage,
 }: BuildViewProps) {
   const [verifyDraft, setVerifyDraft] = useState(session.verifyCommand);
   const [customFixHint, setCustomFixHint] = useState('');
@@ -518,6 +537,11 @@ export function BuildView({
                     onOpenSettings();
                     return;
                   }
+                  if (resolved.kind === 'action' && resolved.action === 'usage') {
+                    setCustomFixHint('');
+                    onOpenUsage();
+                    return;
+                  }
                   if (resolved.kind === 'prompt') {
                     finalHint = resolved.expandedText;
                     useUltra = useUltra || Boolean(resolved.ultraBoost);
@@ -557,6 +581,11 @@ export function BuildView({
                     if (resolved.kind === 'action' && resolved.action === 'settings') {
                       setCustomFixHint('');
                       onOpenSettings();
+                      return;
+                    }
+                    if (resolved.kind === 'action' && resolved.action === 'usage') {
+                      setCustomFixHint('');
+                      onOpenUsage();
                       return;
                     }
                     if (resolved.kind === 'prompt') {

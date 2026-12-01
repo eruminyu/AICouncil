@@ -3,9 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createInterface } from 'node:readline';
-import type { ActivityItem } from '../../shared/types.js';
+import type { ActivityItem, TurnUsage } from '../../shared/types.js';
 import type { AgentAdapter, AgentRunRequest, AgentRunResult } from './types.js';
 import { findBinary, killProcessTree, spawnCrossPlatform } from '../utils/windows.js';
+import { createEmptyUsage, detectRateLimit } from '../usage/tracker.js';
 
 function nowTime(): string {
   return new Date().toTimeString().slice(0, 8);
@@ -83,6 +84,7 @@ export class CodexAdapter implements AgentAdapter {
       let stderrBuf = '';
       let aborted = false;
       let notifiedTextStart = false;
+      const usage: TurnUsage = createEmptyUsage('codex', selectedModel || 'codex-default', true);
 
       const onAbort = () => {
         aborted = true;
@@ -94,6 +96,11 @@ export class CodexAdapter implements AgentAdapter {
       child.stderr?.on('data', (d: Buffer) => {
         const chunk = d.toString('utf8');
         stderrBuf += chunk;
+        const rlCheck = detectRateLimit(chunk);
+        if (rlCheck.limited) {
+          usage.rateLimited = true;
+          usage.rateLimitMessage = rlCheck.message;
+        }
         const line = chunk.trim().split(/\r?\n/)[0];
         if (line) {
           emitActivity('warn', `stderr: ${line.slice(0, 140)}`);
@@ -107,6 +114,10 @@ export class CodexAdapter implements AgentAdapter {
         try {
           const evt = JSON.parse(trimmed) as Record<string, unknown>;
           const item = evt.item as Record<string, unknown> | undefined;
+
+          if (typeof evt.model === 'string' && evt.model.trim()) {
+            usage.model = evt.model.trim();
+          }
 
           if (evt.type === 'turn.started') {
             emitActivity('info', 'Codex 턴 시작...');
@@ -146,9 +157,29 @@ export class CodexAdapter implements AgentAdapter {
             streamedText += evt.delta;
             req.onChunk?.(evt.delta);
           } else if (evt.type === 'turn.completed') {
+            const u = evt.usage as Record<string, unknown> | undefined;
+            if (u && typeof u === 'object') {
+              const inT = Number(u.input_tokens) || 0;
+              const cachedIn = Number(u.cached_input_tokens) || 0;
+              const outT = Number(u.output_tokens) || 0;
+              const reasoningT = Number(u.reasoning_output_tokens ?? u.thinking_tokens) || 0;
+              usage.inputTokens = inT;
+              usage.cacheReadTokens = cachedIn;
+              usage.outputTokens = outT;
+              usage.thinkingTokens = reasoningT;
+              // OpenAI/Codex cached_input_tokens is a subset of input_tokens
+              usage.totalTokens = Number(u.total_tokens) || inT + outT;
+              usage.isLive = false;
+              req.onUsage?.({ ...usage });
+            }
             emitActivity('info', `응답 완료 (${((Date.now() - start) / 1000).toFixed(1)}s)`);
           } else if (evt.type === 'error' && typeof evt.message === 'string') {
             stderrBuf += `\n${evt.message}`;
+            const rlCheck = detectRateLimit(evt.message);
+            if (rlCheck.limited) {
+              usage.rateLimited = true;
+              usage.rateLimitMessage = rlCheck.message;
+            }
             emitActivity('warn', `오류: ${evt.message.slice(0, 140)}`);
           }
         } catch {
@@ -193,9 +224,12 @@ export class CodexAdapter implements AgentAdapter {
         }
       }
 
+      usage.isLive = false;
       return {
         text,
         structuredJson,
+        model: usage.model,
+        usage,
         durationMs: Date.now() - start,
         rawStderr: stderrBuf.trim() || undefined,
       };

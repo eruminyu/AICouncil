@@ -42,6 +42,7 @@ import type {
 } from '../../shared/types';
 import { api } from '../api';
 import { resolveSlashInput } from '../utils/slashCommands';
+import { formatTokens, formatUsageTooltip } from '../utils/usageFormat';
 import { ActivityFeed, ElapsedTimer } from './ActivityFeed';
 import { DiffViewer } from './DiffViewer';
 import { MarkdownView } from './MarkdownView';
@@ -68,6 +69,7 @@ interface RelayViewProps {
   onRefreshTree: () => void;
   onRunInShell: (command: string, shell?: HostShellKind) => void;
   onOpenSettings: () => void;
+  onOpenUsage: () => void;
 }
 
 const ENGINE_STYLE: Record<
@@ -125,6 +127,7 @@ export function RelayView({
   onRefreshTree,
   onRunInShell,
   onOpenSettings,
+  onOpenUsage,
 }: RelayViewProps) {
   const slots = session.relaySlots ?? [];
   const activeSlots = useMemo(() => slots.filter((s) => s.enabled), [slots]);
@@ -353,6 +356,10 @@ export function RelayView({
           onOpenSettings();
           return;
         }
+        if (resolved.action === 'usage') {
+          onOpenUsage();
+          return;
+        }
         if (resolved.action === 'note') {
           if (resolved.arg) onAddNote(resolved.arg);
           return;
@@ -420,6 +427,11 @@ export function RelayView({
       if (resolved.kind === 'action' && resolved.action === 'settings') {
         setPmMessage('');
         onOpenSettings();
+        return;
+      }
+      if (resolved.kind === 'action' && resolved.action === 'usage') {
+        setPmMessage('');
+        onOpenUsage();
         return;
       }
       if (resolved.kind === 'prompt') {
@@ -497,6 +509,17 @@ export function RelayView({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--text-muted)' }}>
+            {turn.usage && turn.usage.totalTokens > 0 && (
+              <span
+                className={`usage-token-pill ${turn.usage.isLive ? 'is-live' : ''}`}
+                title={formatUsageTooltip(turn.usage)}
+              >
+                {turn.usage.model && turn.usage.model !== `${eng}-default`
+                  ? `${turn.usage.model} · `
+                  : ''}
+                {formatTokens(turn.usage.totalTokens)} tok
+              </span>
+            )}
             <ElapsedTimer startedAt={turn.createdAt} active={turn.status === 'streaming'} />
             {turn.durationMs ? `${(turn.durationMs / 1000).toFixed(1)}s` : ''}
 

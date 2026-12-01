@@ -13,6 +13,7 @@ import type {
   SessionState,
   SessionSummary,
   SlashCommandDef,
+  UsageSnapshot,
 } from '../shared/types';
 
 export interface GitWorktreeInfo {
@@ -155,6 +156,27 @@ export const api = {
     request<{ commands: SlashCommandDef[] }>(
       `/api/slash-commands${projectPath ? `?projectPath=${encodeURIComponent(projectPath)}` : ''}`
     ),
+
+  // ── Real-Time Per-Model Usage ──
+  getUsage: () => request<UsageSnapshot>('/api/usage'),
+
+  resetUsage: () =>
+    request<{ ok: boolean; snapshot: UsageSnapshot }>('/api/usage', { method: 'DELETE' }),
+
+  subscribeUsageEvents: (onSnapshot: (snapshot: UsageSnapshot) => void): (() => void) => {
+    const es = new EventSource('/api/usage/events', { withCredentials: true });
+    es.onmessage = (msg) => {
+      try {
+        const parsed = JSON.parse(msg.data) as UsageSnapshot;
+        onSnapshot(parsed);
+      } catch {
+        // ignore keepalive
+      }
+    };
+    return () => {
+      es.close();
+    };
+  },
 
   // ── Git Worktrees ──
   listWorktrees: (projectPath: string) =>

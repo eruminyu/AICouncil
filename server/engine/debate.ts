@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { AgentId, DebateTurn, RolePreset, SessionState } from '../../shared/types.js';
 import { loadConfig } from '../config.js';
-import { getAdapter } from '../adapters/registry.js';
+import { runTrackedAgent } from '../usage/tracker.js';
 import { readPinnedFiles } from '../workspace/files.js';
 import { parseTasksMarkdown } from '../workspace/tasks.js';
 import { eventBus } from './bus.js';
@@ -71,50 +71,68 @@ async function executeDebateTurn(params: {
   });
 
   try {
-    const adapter = getAdapter(agentId);
-    const result = await adapter.run({
-      cwd: session.projectPath,
-      systemPrompt,
-      prompt,
-      permissionMode: 'read-only',
-      agentConfig: config.agents[agentId],
-      ultraBoost,
-      signal,
-      onActivity: (item) => {
-        const list = turn.activities ?? [];
-        if (
-          item.kind === 'thinking' &&
-          list.length > 0 &&
-          list[list.length - 1].kind === 'thinking'
-        ) {
-          turn.activities = [...list.slice(0, -1), item];
-        } else {
-          turn.activities = [...list.slice(-39), item];
-        }
-        eventBus.emit(session.id, {
-          type: 'turn_activity',
-          sessionId: session.id,
-          turnId: turn.id,
-          item,
-        });
-        eventBus.emit(session.id, {
-          type: 'status',
-          sessionId: session.id,
-          message: `Round ${round} · ${roleLabel}(${agentId}) — ${item.text}`,
-        });
-      },
-      onChunk: (chunk) => {
-        turn.content += chunk;
-        eventBus.emit(session.id, {
-          type: 'turn_delta',
-          sessionId: session.id,
-          turnId: turn.id,
-          chunk,
-        });
+    const result = await runTrackedAgent({
+      agentId,
+      mode: 'debate',
+      sessionId: session.id,
+      projectPath: session.projectPath,
+      slotLabel: roleLabel,
+      request: {
+        cwd: session.projectPath,
+        systemPrompt,
+        prompt,
+        permissionMode: 'read-only',
+        agentConfig: config.agents[agentId],
+        ultraBoost,
+        signal,
+        onUsage: (usage) => {
+          turn.usage = usage;
+          turn.model = usage.model;
+          eventBus.emit(session.id, {
+            type: 'turn_usage',
+            sessionId: session.id,
+            turnId: turn.id,
+            usage,
+          });
+        },
+        onActivity: (item) => {
+          const list = turn.activities ?? [];
+          if (
+            item.kind === 'thinking' &&
+            list.length > 0 &&
+            list[list.length - 1].kind === 'thinking'
+          ) {
+            turn.activities = [...list.slice(0, -1), item];
+          } else {
+            turn.activities = [...list.slice(-39), item];
+          }
+          eventBus.emit(session.id, {
+            type: 'turn_activity',
+            sessionId: session.id,
+            turnId: turn.id,
+            item,
+          });
+          eventBus.emit(session.id, {
+            type: 'status',
+            sessionId: session.id,
+            message: `Round ${round} · ${roleLabel}(${agentId}) — ${item.text}`,
+          });
+        },
+        onChunk: (chunk) => {
+          turn.content += chunk;
+          eventBus.emit(session.id, {
+            type: 'turn_delta',
+            sessionId: session.id,
+            turnId: turn.id,
+            chunk,
+          });
+        },
       },
     });
 
     turn.content = result.text || turn.content;
+    turn.model = result.model || turn.model;
+    turn.usage = result.usage || turn.usage;
     turn.durationMs = result.durationMs;
     turn.status = 'done';
   } catch (err) {
@@ -390,50 +408,68 @@ export async function retryDebateTurn(params: {
       message: `Round ${target.round} · ${target.roleLabel}(${agentId}) 턴 재시도 중...`,
     });
 
-    const adapter = getAdapter(agentId);
-    const result = await adapter.run({
-      cwd: session.projectPath,
-      systemPrompt,
-      prompt,
-      permissionMode: 'read-only',
-      agentConfig: config.agents[agentId],
-      ultraBoost: useUltra,
-      signal: ctrl.signal,
-      onActivity: (item) => {
-        const list = target.activities ?? [];
-        if (
-          item.kind === 'thinking' &&
-          list.length > 0 &&
-          list[list.length - 1].kind === 'thinking'
-        ) {
-          target.activities = [...list.slice(0, -1), item];
-        } else {
-          target.activities = [...list.slice(-39), item];
-        }
-        eventBus.emit(session.id, {
-          type: 'turn_activity',
-          sessionId: session.id,
-          turnId: target.id,
-          item,
-        });
-        eventBus.emit(session.id, {
-          type: 'status',
-          sessionId: session.id,
-          message: `Round ${target.round} · ${target.roleLabel}(${agentId}) — ${item.text}`,
-        });
-      },
-      onChunk: (chunk) => {
-        target.content += chunk;
-        eventBus.emit(session.id, {
-          type: 'turn_delta',
-          sessionId: session.id,
-          turnId: target.id,
-          chunk,
-        });
+    const result = await runTrackedAgent({
+      agentId,
+      mode: 'debate',
+      sessionId: session.id,
+      projectPath: session.projectPath,
+      slotLabel: `${target.roleLabel} (재시도)`,
+      request: {
+        cwd: session.projectPath,
+        systemPrompt,
+        prompt,
+        permissionMode: 'read-only',
+        agentConfig: config.agents[agentId],
+        ultraBoost: useUltra,
+        signal: ctrl.signal,
+        onUsage: (usage) => {
+          target.usage = usage;
+          target.model = usage.model;
+          eventBus.emit(session.id, {
+            type: 'turn_usage',
+            sessionId: session.id,
+            turnId: target.id,
+            usage,
+          });
+        },
+        onActivity: (item) => {
+          const list = target.activities ?? [];
+          if (
+            item.kind === 'thinking' &&
+            list.length > 0 &&
+            list[list.length - 1].kind === 'thinking'
+          ) {
+            target.activities = [...list.slice(0, -1), item];
+          } else {
+            target.activities = [...list.slice(-39), item];
+          }
+          eventBus.emit(session.id, {
+            type: 'turn_activity',
+            sessionId: session.id,
+            turnId: target.id,
+            item,
+          });
+          eventBus.emit(session.id, {
+            type: 'status',
+            sessionId: session.id,
+            message: `Round ${target.round} · ${target.roleLabel}(${agentId}) — ${item.text}`,
+          });
+        },
+        onChunk: (chunk) => {
+          target.content += chunk;
+          eventBus.emit(session.id, {
+            type: 'turn_delta',
+            sessionId: session.id,
+            turnId: target.id,
+            chunk,
+          });
+        },
       },
     });
 
     target.content = result.text || target.content;
+    target.model = result.model || target.model;
+    target.usage = result.usage || target.usage;
     target.durationMs = result.durationMs;
     target.status = 'done';
     eventBus.emit(session.id, { type: 'turn_completed', sessionId: session.id, turn: target });
@@ -507,27 +543,45 @@ export async function finalizeDebateToSpec(params: {
       message: `${agentId}가 토론 합의안을 SPEC.md와 TASKS.md로 정리 중...`,
     });
 
-    const adapter = getAdapter(agentId);
-    const result = await adapter.run({
-      cwd: session.projectPath,
-      systemPrompt,
-      prompt,
-      permissionMode: 'read-only',
-      agentConfig: config.agents[agentId],
-      signal: ctrl.signal,
-      onChunk: (chunk) => {
-        summaryTurn.content += chunk;
-        eventBus.emit(session.id, {
-          type: 'turn_delta',
-          sessionId: session.id,
-          turnId: summaryTurn.id,
-          chunk,
-        });
+    const result = await runTrackedAgent({
+      agentId,
+      mode: 'debate',
+      sessionId: session.id,
+      projectPath: session.projectPath,
+      slotLabel: 'SPEC·TASKS 확정',
+      request: {
+        cwd: session.projectPath,
+        systemPrompt,
+        prompt,
+        permissionMode: 'read-only',
+        agentConfig: config.agents[agentId],
+        signal: ctrl.signal,
+        onUsage: (usage) => {
+          summaryTurn.usage = usage;
+          summaryTurn.model = usage.model;
+          eventBus.emit(session.id, {
+            type: 'turn_usage',
+            sessionId: session.id,
+            turnId: summaryTurn.id,
+            usage,
+          });
+        },
+        onChunk: (chunk) => {
+          summaryTurn.content += chunk;
+          eventBus.emit(session.id, {
+            type: 'turn_delta',
+            sessionId: session.id,
+            turnId: summaryTurn.id,
+            chunk,
+          });
+        },
       },
     });
 
     const fullText = result.text || summaryTurn.content;
     summaryTurn.content = fullText;
+    summaryTurn.model = result.model || summaryTurn.model;
+    summaryTurn.usage = result.usage || summaryTurn.usage;
     summaryTurn.durationMs = result.durationMs;
     summaryTurn.status = 'done';
     eventBus.emit(session.id, { type: 'turn_completed', sessionId: session.id, turn: summaryTurn });

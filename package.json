@@ -1,6 +1,6 @@
 {
   "name": "ai-council",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Local & Tailscale remote multi-agent AI orchestrator (Handoff Relay, Debate, Build & Review + Slash Commands + PowerShell/CMD Console) for Claude Code, AGY, and Codex CLIs",
   "type": "module",

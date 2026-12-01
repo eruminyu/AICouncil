@@ -1,4 +1,5 @@
 import {
+  BarChart3,
   FolderOpen,
   GitBranch,
   FolderClosed,
@@ -18,7 +19,9 @@ import type {
   ProjectInfo,
   RemoteAccessInfo,
   SessionMode,
+  UsageSnapshot,
 } from '../../shared/types';
+import { formatTokens } from '../utils/usageFormat';
 
 interface HeaderProps {
   project: ProjectInfo | null;
@@ -28,12 +31,14 @@ interface HeaderProps {
   agents: AgentHealth[];
   hasSession: boolean;
   remoteInfo: RemoteAccessInfo | null;
+  usageSnapshot: UsageSnapshot | null;
   consoleOpen: boolean;
   onSelectCouncilMode: (mode: SessionMode) => void;
   onPickFolder: () => void;
   onOpenProject: (path: string) => void;
   onToggleAutomation: () => void;
   onToggleConsole: () => void;
+  onOpenUsage: () => void;
   onOpenRemoteAccess: () => void;
   onOpenSettings: () => void;
 }
@@ -46,17 +51,26 @@ export function Header({
   agents,
   hasSession,
   remoteInfo,
+  usageSnapshot,
   consoleOpen,
   onSelectCouncilMode,
   onPickFolder,
   onOpenProject,
   onToggleAutomation,
   onToggleConsole,
+  onOpenUsage,
   onOpenRemoteAccess,
   onOpenSettings,
 }: HeaderProps) {
   const isSemiAuto = automationMode === 'semi-auto';
   const isWin = remoteInfo?.platform === 'win32';
+  const activeRunTokens = (usageSnapshot?.activeRuns ?? []).reduce(
+    (sum, r) => sum + (r.usage?.totalTokens || 0),
+    0
+  );
+  const todayTokens = (usageSnapshot?.today.totalTokens ?? 0) + activeRunTokens;
+  const hasActiveRun = (usageSnapshot?.activeRuns.length ?? 0) > 0;
+  const hasRateLimitAlert = (usageSnapshot?.rateLimitAlerts.length ?? 0) > 0;
   const osTag =
     remoteInfo?.platform === 'win32'
       ? 'Win'
@@ -191,6 +205,27 @@ export function Header({
               <span>{a.id.toUpperCase()}</span>
             </span>
           ))}
+
+        <button
+          onClick={onOpenUsage}
+          title={
+            hasRateLimitAlert
+              ? '모델별 실시간 사용량 (최근 한도 도달 경고 있음 — 클릭하여 상세 보기)'
+              : hasActiveRun
+                ? '실시간 실행 중 — 클릭하여 모델별 토큰·비용 대시보드 보기'
+                : '모델별 실시간 사용량 대시보드 열기 (/usage)'
+          }
+        >
+          {hasRateLimitAlert ? (
+            <span className="dot warn" />
+          ) : hasActiveRun ? (
+            <span className="usage-pulse-dot" style={{ background: '#58a6ff' }} />
+          ) : null}
+          <BarChart3 size={14} color={hasRateLimitAlert ? '#f85149' : '#79c0ff'} />
+          <span>
+            사용량{todayTokens > 0 ? ` · ${formatTokens(todayTokens)}` : ''}
+          </span>
+        </button>
 
         <button
           className={consoleOpen ? 'btn-primary' : undefined}

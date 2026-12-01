@@ -15,6 +15,7 @@ import type {
   SessionSummary,
   SlashCommandDef,
   TaskItem,
+  UsageSnapshot,
 } from '../shared/types';
 import { api } from './api';
 import { Header } from './components/Header';
@@ -24,6 +25,7 @@ import { BuildView } from './components/BuildView';
 import { RelayView } from './components/RelayView';
 import { SpecEditorModal } from './components/SpecEditorModal';
 import { SettingsModal } from './components/SettingsModal';
+import { UsageModal } from './components/UsageModal';
 import { FolderBrowserModal } from './components/FolderBrowserModal';
 import { RemoteAccessModal } from './components/RemoteAccessModal';
 import { RemoteLoginGate } from './components/RemoteLoginGate';
@@ -44,6 +46,7 @@ export function App() {
     codex: [],
   });
   const [slashCommands, setSlashCommands] = useState<SlashCommandDef[]>([]);
+  const [usageSnapshot, setUsageSnapshot] = useState<UsageSnapshot | null>(null);
   const [project, setProject] = useState<ProjectInfo | null>(null);
   const [tree, setTree] = useState<FileNode[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -52,6 +55,7 @@ export function App() {
   const [pathInput, setPathInput] = useState('');
   const [toast, setToast] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showUsage, setShowUsage] = useState(false);
   const [showSpecEditor, setShowSpecEditor] = useState(false);
   const [showFolderBrowser, setShowFolderBrowser] = useState(false);
   const [showRemoteModal, setShowRemoteModal] = useState(false);
@@ -149,6 +153,15 @@ export function App() {
     })();
   }, [authLoading, isAuthenticated, openProjectByPath, refreshSlashCommands, showToast]);
 
+  // Live SSE subscription for real-time per-model usage tracking
+  useEffect(() => {
+    if (authLoading || !isAuthenticated) return;
+    const unsubscribe = api.subscribeUsageEvents((snap) => {
+      setUsageSnapshot(snap);
+    });
+    return unsubscribe;
+  }, [authLoading, isAuthenticated]);
+
   // SSE subscription for active Council session
   useEffect(() => {
     if (!activeSession || !isAuthenticated) return;
@@ -194,6 +207,16 @@ export function App() {
                   : [...list.slice(-39), evt.item];
               return { ...t, activities: nextList };
             }),
+          };
+        });
+      } else if (evt.type === 'turn_usage') {
+        setActiveSession((prev) => {
+          if (!prev || prev.id !== evt.sessionId) return prev;
+          return {
+            ...prev,
+            turns: prev.turns.map((t) =>
+              t.id === evt.turnId ? { ...t, model: evt.usage.model, usage: evt.usage } : t
+            ),
           };
         });
       } else if (evt.type === 'turn_completed') {
@@ -244,6 +267,16 @@ export function App() {
             }),
           };
         });
+      } else if (evt.type === 'relay_turn_usage') {
+        setActiveSession((prev) => {
+          if (!prev || prev.id !== evt.sessionId) return prev;
+          return {
+            ...prev,
+            relayTurns: (prev.relayTurns ?? []).map((t) =>
+              t.id === evt.turnId ? { ...t, model: evt.usage.model, usage: evt.usage } : t
+            ),
+          };
+        });
       } else if (evt.type === 'relay_turn_completed') {
         setActiveSession((prev) => {
           if (!prev || prev.id !== evt.sessionId) return prev;
@@ -292,6 +325,20 @@ export function App() {
                   : [...list.slice(-49), evt.item];
               return { ...a, activities: nextList };
             }),
+          };
+        });
+      } else if (evt.type === 'build_usage') {
+        setActiveSession((prev) => {
+          if (!prev || prev.id !== evt.sessionId) return prev;
+          return {
+            ...prev,
+            buildAttempts: prev.buildAttempts.map((a) =>
+              a.id === evt.attemptId
+                ? evt.role === 'worker'
+                  ? { ...a, workerUsage: evt.usage }
+                  : { ...a, reviewerUsage: evt.usage }
+                : a
+            ),
           };
         });
       } else if (evt.type === 'status') {
@@ -466,12 +513,14 @@ export function App() {
         agents={agents}
         hasSession={Boolean(activeSession)}
         remoteInfo={remoteInfo}
+        usageSnapshot={usageSnapshot}
         consoleOpen={showHostConsole}
         onSelectCouncilMode={handleSelectCouncilMode}
         onPickFolder={handleOpenFolderChooser}
         onOpenProject={openProjectByPath}
         onToggleAutomation={handleToggleAutomation}
         onToggleConsole={() => setShowHostConsole((v) => !v)}
+        onOpenUsage={() => setShowUsage(true)}
         onOpenRemoteAccess={() => setShowRemoteModal(true)}
         onOpenSettings={() => setShowSettings(true)}
       />
@@ -600,6 +649,7 @@ export function App() {
               }
               onRunInShell={runCommandInWebConsole}
               onOpenSettings={() => setShowSettings(true)}
+              onOpenUsage={() => setShowUsage(true)}
             />
           ) : activeSession.mode === 'debate' ? (
             <DebateView
@@ -646,6 +696,7 @@ export function App() {
               onOpenSpecEditor={() => setShowSpecEditor(true)}
               onRunInShell={runCommandInWebConsole}
               onOpenSettings={() => setShowSettings(true)}
+              onOpenUsage={() => setShowUsage(true)}
             />
           ) : (
             <BuildView
@@ -690,6 +741,7 @@ export function App() {
               onSwitchToDebate={() => handleSelectCouncilMode('debate')}
               onRunInShell={runCommandInWebConsole}
               onOpenSettings={() => setShowSettings(true)}
+              onOpenUsage={() => setShowUsage(true)}
             />
           )}
         </div>
@@ -708,6 +760,22 @@ export function App() {
             setShowSpecEditor(false);
           }}
           onClose={() => setShowSpecEditor(false)}
+        />
+      )}
+
+      {showUsage && (
+        <UsageModal
+          snapshot={usageSnapshot}
+          onRefresh={async () => {
+            const snap = await api.getUsage();
+            setUsageSnapshot(snap);
+          }}
+          onReset={async () => {
+            const res = await api.resetUsage();
+            setUsageSnapshot(res.snapshot);
+            showToast('AICouncil 사용량 기록이 초기화되었습니다.');
+          }}
+          onClose={() => setShowUsage(false)}
         />
       )}
 

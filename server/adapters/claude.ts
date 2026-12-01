@@ -2,9 +2,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import type { ActivityItem } from '../../shared/types.js';
+import type { ActivityItem, TurnUsage } from '../../shared/types.js';
 import type { AgentAdapter, AgentRunRequest, AgentRunResult } from './types.js';
 import { findBinary, killProcessTree, spawnCrossPlatform } from '../utils/windows.js';
+import { createEmptyUsage, detectRateLimit } from '../usage/tracker.js';
 
 const EMPTY_MCP_PATH = path.join(os.tmpdir(), 'aicouncil-empty-mcp.json');
 
@@ -126,6 +127,27 @@ export class ClaudeAdapter implements AgentAdapter {
     let aborted = false;
     let notifiedTextStart = false;
 
+    const usage: TurnUsage = createEmptyUsage('claude', selectedModel || 'claude-default', true);
+    let accInput = 0;
+    let accOutput = 0;
+    let accCacheRead = 0;
+    let accCacheWrite = 0;
+    let curMsgOutput = 0;
+    let gotAuthoritativeResultUsage = false;
+
+    const emitLiveUsage = () => {
+      if (!gotAuthoritativeResultUsage) {
+        usage.inputTokens = accInput;
+        usage.outputTokens = accOutput + curMsgOutput;
+        usage.cacheReadTokens = accCacheRead;
+        usage.cacheWriteTokens = accCacheWrite;
+        const effectiveOut = Math.max(usage.outputTokens, usage.thinkingTokens);
+        usage.totalTokens =
+          usage.inputTokens + effectiveOut + usage.cacheReadTokens + usage.cacheWriteTokens;
+      }
+      req.onUsage?.({ ...usage });
+    };
+
     const onAbort = () => {
       aborted = true;
       emitActivity('warn', '실행 중단 요청됨');
@@ -136,6 +158,11 @@ export class ClaudeAdapter implements AgentAdapter {
     child.stderr?.on('data', (d: Buffer) => {
       const chunk = d.toString('utf8');
       stderrBuf += chunk;
+      const rlCheck = detectRateLimit(chunk);
+      if (rlCheck.limited) {
+        usage.rateLimited = true;
+        usage.rateLimitMessage = rlCheck.message;
+      }
       const line = chunk.trim().split(/\r?\n/)[0];
       if (line) {
         emitActivity('warn', `stderr: ${line.slice(0, 140)}`);
@@ -155,6 +182,10 @@ export class ClaudeAdapter implements AgentAdapter {
         if (evt.type === 'system') {
           if (evt.subtype === 'init') {
             const actualModel = typeof evt.model === 'string' ? evt.model : selectedModel || 'default';
+            if (typeof evt.model === 'string' && evt.model.trim()) {
+              usage.model = evt.model.trim();
+              emitLiveUsage();
+            }
             emitActivity('info', `세션 초기화 완료 (모델: ${actualModel})`);
           } else if (evt.subtype === 'status' && typeof evt.status === 'string') {
             if (evt.status === 'requesting') {
@@ -162,6 +193,10 @@ export class ClaudeAdapter implements AgentAdapter {
             }
           } else if (evt.subtype === 'thinking_tokens') {
             const est = typeof evt.estimated_tokens === 'number' ? evt.estimated_tokens : 0;
+            if (est > usage.thinkingTokens) {
+              usage.thinkingTokens = est;
+              emitLiveUsage();
+            }
             const now = Date.now();
             if (est > 0 && now - lastThinkingUiAt >= 2500) {
               lastThinkingUiAt = now;
@@ -176,7 +211,27 @@ export class ClaudeAdapter implements AgentAdapter {
           }
         } else if (evt.type === 'stream_event') {
           const inner = evt.event as Record<string, unknown> | undefined;
-          if (inner?.type === 'content_block_start') {
+          if (inner?.type === 'message_start') {
+            const msg = inner.message as Record<string, unknown> | undefined;
+            if (typeof msg?.model === 'string' && msg.model.trim()) {
+              usage.model = msg.model.trim();
+            }
+            const u = msg?.usage as Record<string, unknown> | undefined;
+            if (u) {
+              accOutput += curMsgOutput;
+              curMsgOutput = Number(u.output_tokens) || 0;
+              accInput += Number(u.input_tokens) || 0;
+              accCacheRead += Number(u.cache_read_input_tokens) || 0;
+              accCacheWrite += Number(u.cache_creation_input_tokens) || 0;
+              emitLiveUsage();
+            }
+          } else if (inner?.type === 'message_delta') {
+            const u = inner.usage as Record<string, unknown> | undefined;
+            if (u && typeof u.output_tokens === 'number') {
+              curMsgOutput = Math.max(curMsgOutput, u.output_tokens);
+              emitLiveUsage();
+            }
+          } else if (inner?.type === 'content_block_start') {
             const block = inner.content_block as Record<string, unknown> | undefined;
             if (block?.type === 'thinking') {
               emitActivity('thinking', '사고(Thinking) 시작...');
@@ -198,7 +253,13 @@ export class ClaudeAdapter implements AgentAdapter {
             }
           }
         } else if (evt.type === 'assistant') {
-          const msg = evt.message as { content?: Array<Record<string, unknown>> } | undefined;
+          const msg = evt.message as {
+            model?: string;
+            content?: Array<Record<string, unknown>>;
+          } | undefined;
+          if (typeof msg?.model === 'string' && msg.model.trim()) {
+            usage.model = msg.model.trim();
+          }
           if (Array.isArray(msg?.content)) {
             for (const block of msg.content) {
               if (block.type === 'tool_use' && typeof block.name === 'string') {
@@ -214,8 +275,63 @@ export class ClaudeAdapter implements AgentAdapter {
           if (evt.structured_output !== undefined) {
             structuredJson = evt.structured_output;
           }
+
+          // Extract authoritative final turn usage & cost from Claude Code result event
+          const resUsage = evt.usage as Record<string, unknown> | undefined;
+          const modelUsage = evt.modelUsage as Record<string, Record<string, unknown>> | undefined;
+          if (modelUsage && typeof modelUsage === 'object') {
+            const modelKeys = Object.keys(modelUsage);
+            if (modelKeys.length > 0 && (!usage.model || usage.model === 'claude-default' || usage.model === selectedModel)) {
+              // Pick the model with highest token volume as primary model label
+              modelKeys.sort((a, b) => {
+                const sa = modelUsage[a] || {};
+                const sb = modelUsage[b] || {};
+                const ta = (Number(sa.inputTokens) || 0) + (Number(sa.outputTokens) || 0) + (Number(sa.cacheReadInputTokens) || 0);
+                const tb = (Number(sb.inputTokens) || 0) + (Number(sb.outputTokens) || 0) + (Number(sb.cacheReadInputTokens) || 0);
+                return tb - ta;
+              });
+              usage.model = modelKeys[0];
+            }
+          }
+          if (resUsage && typeof resUsage === 'object') {
+            gotAuthoritativeResultUsage = true;
+            usage.inputTokens = Number(resUsage.input_tokens) || 0;
+            usage.outputTokens = Number(resUsage.output_tokens) || 0;
+            usage.cacheReadTokens = Number(resUsage.cache_read_input_tokens) || 0;
+            usage.cacheWriteTokens = Number(resUsage.cache_creation_input_tokens) || 0;
+            usage.totalTokens =
+              usage.inputTokens +
+              usage.outputTokens +
+              usage.cacheReadTokens +
+              usage.cacheWriteTokens;
+          } else if (modelUsage && typeof modelUsage === 'object') {
+            gotAuthoritativeResultUsage = true;
+            let inT = 0, outT = 0, crT = 0, cwT = 0, cost = 0;
+            for (const m of Object.values(modelUsage)) {
+              inT += Number(m?.inputTokens) || 0;
+              outT += Number(m?.outputTokens) || 0;
+              crT += Number(m?.cacheReadInputTokens) || 0;
+              cwT += Number(m?.cacheCreationInputTokens) || 0;
+              cost += Number(m?.costUSD) || 0;
+            }
+            usage.inputTokens = inT;
+            usage.outputTokens = outT;
+            usage.cacheReadTokens = crT;
+            usage.cacheWriteTokens = cwT;
+            usage.totalTokens = inT + outT + crT + cwT;
+            if (cost > 0) usage.costUsd = cost;
+          }
+          if (typeof evt.total_cost_usd === 'number' && evt.total_cost_usd > 0) {
+            usage.costUsd = evt.total_cost_usd;
+          }
+
           if (evt.is_error === true && typeof evt.result === 'string') {
             stderrBuf += `\n${evt.result}`;
+            const rlCheck = detectRateLimit(evt.result);
+            if (rlCheck.limited) {
+              usage.rateLimited = true;
+              usage.rateLimitMessage = rlCheck.message;
+            }
             emitActivity('warn', `오류 응답: ${evt.result.slice(0, 140)}`);
           } else {
             const durSec =
@@ -224,6 +340,8 @@ export class ClaudeAdapter implements AgentAdapter {
                 : ((Date.now() - start) / 1000).toFixed(1);
             emitActivity('info', `응답 완료 (${durSec}s)`);
           }
+          usage.isLive = false;
+          emitLiveUsage();
         }
       } catch {
         // Ignore malformed non-JSON lines
@@ -260,10 +378,13 @@ export class ClaudeAdapter implements AgentAdapter {
       req.onChunk?.(text);
     }
 
+    usage.isLive = false;
     return {
       text: text.trim(),
       structuredJson,
       sessionId,
+      model: usage.model,
+      usage,
       durationMs: Date.now() - start,
       rawStderr: stderrBuf.trim() || undefined,
     };

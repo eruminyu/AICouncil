@@ -14,6 +14,7 @@ import {
   removeGitWorktree,
 } from '../workspace/worktree.js';
 import { listSlashCommands } from '../workspace/slashCommands.js';
+import { usageTracker } from '../usage/tracker.js';
 
 export interface TailscaleListenerController {
   enable: () => Promise<string | null>;
@@ -194,6 +195,55 @@ export function registerRemoteRoutes(
         typeof req.query.projectPath === 'string' ? req.query.projectPath : undefined;
       const commands = await listSlashCommands(projectPath);
       res.json({ commands });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // ── Real-Time Per-Model Usage Tracking & SSE Stream ──
+  app.get('/api/usage', async (_req, res) => {
+    try {
+      const snapshot = await usageTracker.getSnapshot();
+      res.json(snapshot);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/usage/events', async (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const sendSnapshot = (snap: unknown) => {
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(snap)}\n\n`);
+      }
+    };
+
+    try {
+      sendSnapshot(await usageTracker.getSnapshot());
+    } catch {
+      // ignore initial error
+    }
+
+    const unsubscribe = usageTracker.subscribe(sendSnapshot);
+    const keepalive = setInterval(() => {
+      if (!res.writableEnded) res.write(': keepalive\n\n');
+    }, 20_000);
+
+    req.on('close', () => {
+      clearInterval(keepalive);
+      unsubscribe();
+    });
+  });
+
+  app.delete('/api/usage', async (_req, res) => {
+    try {
+      const snapshot = await usageTracker.reset();
+      res.json({ ok: true, snapshot });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }

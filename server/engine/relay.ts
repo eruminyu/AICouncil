@@ -9,7 +9,7 @@ import type {
   SessionState,
 } from '../../shared/types.js';
 import { loadConfig } from '../config.js';
-import { getAdapter } from '../adapters/registry.js';
+import { runTrackedAgent } from '../usage/tracker.js';
 import { readPinnedFiles } from '../workspace/files.js';
 import { createWorkspaceTracker, type SnapshotCapture } from '../workspace/tracker.js';
 import { eventBus } from './bus.js';
@@ -420,50 +420,68 @@ async function executeSingleRelaySlot(params: {
   const startMs = Date.now();
 
   try {
-    const adapter = getAdapter(slot.agentId);
-    const result = await adapter.run({
-      cwd: session.projectPath,
-      systemPrompt,
-      prompt,
-      permissionMode: slot.permissionMode,
-      agentConfig: effectiveAgentConfig,
-      ultraBoost,
-      signal,
-      onActivity: (item) => {
-        const list = turn.activities ?? [];
-        if (
-          item.kind === 'thinking' &&
-          list.length > 0 &&
-          list[list.length - 1].kind === 'thinking'
-        ) {
-          turn.activities = [...list.slice(0, -1), item];
-        } else {
-          turn.activities = [...list.slice(-49), item];
-        }
-        eventBus.emit(session.id, {
-          type: 'relay_turn_activity',
-          sessionId: session.id,
-          turnId: turn.id,
-          item,
-        });
-        eventBus.emit(session.id, {
-          type: 'status',
-          sessionId: session.id,
-          message: `Turn #${turn.turnNumber} · ${slot.name}(${slot.agentId.toUpperCase()}) — ${item.text}`,
-        });
-      },
-      onChunk: (chunk) => {
-        turn.content += chunk;
-        eventBus.emit(session.id, {
-          type: 'relay_turn_delta',
-          sessionId: session.id,
-          turnId: turn.id,
-          chunk,
-        });
+    const result = await runTrackedAgent({
+      agentId: slot.agentId,
+      mode: 'relay',
+      sessionId: session.id,
+      projectPath: session.projectPath,
+      slotLabel: slot.name,
+      request: {
+        cwd: session.projectPath,
+        systemPrompt,
+        prompt,
+        permissionMode: slot.permissionMode,
+        agentConfig: effectiveAgentConfig,
+        ultraBoost,
+        signal,
+        onUsage: (usage) => {
+          turn.usage = usage;
+          turn.model = usage.model;
+          eventBus.emit(session.id, {
+            type: 'relay_turn_usage',
+            sessionId: session.id,
+            turnId: turn.id,
+            usage,
+          });
+        },
+        onActivity: (item) => {
+          const list = turn.activities ?? [];
+          if (
+            item.kind === 'thinking' &&
+            list.length > 0 &&
+            list[list.length - 1].kind === 'thinking'
+          ) {
+            turn.activities = [...list.slice(0, -1), item];
+          } else {
+            turn.activities = [...list.slice(-49), item];
+          }
+          eventBus.emit(session.id, {
+            type: 'relay_turn_activity',
+            sessionId: session.id,
+            turnId: turn.id,
+            item,
+          });
+          eventBus.emit(session.id, {
+            type: 'status',
+            sessionId: session.id,
+            message: `Turn #${turn.turnNumber} · ${slot.name}(${slot.agentId.toUpperCase()}) — ${item.text}`,
+          });
+        },
+        onChunk: (chunk) => {
+          turn.content += chunk;
+          eventBus.emit(session.id, {
+            type: 'relay_turn_delta',
+            sessionId: session.id,
+            turnId: turn.id,
+            chunk,
+          });
+        },
       },
     });
 
     turn.content = result.text || turn.content;
+    turn.model = result.model || turn.model;
+    turn.usage = result.usage || turn.usage;
     turn.durationMs = result.durationMs || Date.now() - startMs;
     turn.handoffSummary = extractHandoffSummary(turn.content);
 

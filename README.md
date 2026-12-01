@@ -38,7 +38,7 @@ AICouncil은 PC에 설치된 로컬 AI CLI를 실행합니다. 사용하실 CLI�
 > 터미널에서 `claude --version`, `agy --version`, `codex --version` 중 하나 이상이 정상 출력되면 준비 완료입니다.
 
 ### 2단계. 단독 앱 다운로드 & 실행 (Windows — Node.js 불필요)
-1. **[GitHub Releases 최신 버전](https://github.com/eruminyu/AICouncil/releases/latest)** 에서 **`AICouncil-1.0.0-Portable-x64.exe`** 를 다운로드합니다.
+1. **[GitHub Releases 최신 버전](https://github.com/eruminyu/AICouncil/releases/latest)** 에서 **`AICouncil-1.0.1-Portable-x64.exe`** 를 다운로드합니다.
 2. 다운로드한 `.exe` 파일을 원하는 폴더에 두고 **더블클릭**해 실행합니다. *(별도 설치 과정 없이 바로 앱 창이 열립니다.)*
    - *Windows SmartScreen 안내*: 개인 오픈소스 앱(코드 서명 미적용)이므로 최초 1회 *"Windows의 PC 보호"* 팝업이 뜰 수 있습니다. **`추가 정보` → `실행`**을 누르시면 정상 실행됩니다.
    - 앱 실행 중 시스템 트레이(우측 하단 아이콘)에서 **트레이로 숨기기(원격 서버 유지)** / **브라우저로 열기** / **설정 폴더 열기**를 사용할 수 있습니다.
@@ -76,6 +76,7 @@ AICouncil은 PC에 설치된 로컬 AI CLI를 실행합니다. 사용하실 CLI�
 | `/handoff` | 현재까지의 맥락을 압축해 `HANDOFF.md` 핵심 인수인계서로 정리 | 릴레이 모드 |
 | `/ps [명령]` · `/cmd [명령]` | 하단 **PowerShell / CMD** 콘솔을 열고 즉시 명령 실행 | 즉시 쉘 실행 |
 | `/next` · `/cycle` · `/note` | 다음 1턴 실행 / 1사이클 릴레이 / PM 메모만 기록 | 릴레이 모드 |
+| `/usage` | 모델별 실시간 토큰·호출 수·비용 대시보드 열기 | 공통 |
 | `/settings` | 에이전트·모델 설정 모달 열기 | 공통 |
 
 - **로컬·전역 커스텀 스킬 자동 등록**: 아래 폴더에 만들어 둔 `.md` 명령어와 `SKILL.md` 스킬을 자동으로 스캔해 `/` 메뉴에 띄워주며, 어떤 AI 차례든 동일하게 실행할 수 있습니다.

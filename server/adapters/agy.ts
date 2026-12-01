@@ -3,10 +3,20 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createInterface } from 'node:readline';
-import type { ActivityItem } from '../../shared/types.js';
+import type { ActivityItem, TurnUsage } from '../../shared/types.js';
 import type { AgentAdapter, AgentRunRequest, AgentRunResult } from './types.js';
 import { findBinary, killProcessTree, spawnCrossPlatform } from '../utils/windows.js';
 import { COUNCIL_DIR_NAME } from '../workspace/files.js';
+import { createEmptyUsage, detectRateLimit } from '../usage/tracker.js';
+
+function pickNum(obj: Record<string, unknown> | undefined, keys: string[]): number {
+  if (!obj) return 0;
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return v;
+  }
+  return 0;
+}
 
 const MAX_INLINE_PROMPT_CHARS = 18_000;
 
@@ -149,6 +159,56 @@ export class AgyAdapter implements AgentAdapter {
       let notifiedTextStart = false;
       const seenSteps = new Set<string>();
 
+      const usage: TurnUsage = createEmptyUsage('agy', selectedModel || 'agy-default', true);
+      interface StepTokenSnapshot {
+        input: number;
+        output: number;
+        cacheRead: number;
+        cacheWrite: number;
+        thinking: number;
+        total: number;
+      }
+      const stepUsages = new Map<number, StepTokenSnapshot>();
+
+      const parseUsageObj = (raw: Record<string, unknown> | undefined): StepTokenSnapshot | null => {
+        if (!raw || typeof raw !== 'object') return null;
+        const input = pickNum(raw, ['input_tokens', 'inputTokens', 'prompt_tokens', 'promptTokens', 'prompt_token_count']);
+        const output = pickNum(raw, ['output_tokens', 'outputTokens', 'completion_tokens', 'candidates_token_count', 'response_tokens']);
+        const cacheRead = pickNum(raw, ['cache_read_input_tokens', 'cache_read_tokens', 'cached_tokens', 'cached_content_token_count', 'cacheReadTokens']);
+        const cacheWrite = pickNum(raw, ['cache_creation_input_tokens', 'cache_write_tokens', 'cacheWriteTokens']);
+        const thinking = pickNum(raw, ['thinking_tokens', 'thinkingTokens', 'thoughts_token_count', 'reasoning_tokens']);
+        const total = pickNum(raw, ['total_tokens', 'totalTokens', 'total_token_count']);
+        if (input + output + cacheRead + cacheWrite + thinking + total === 0) return null;
+        return { input, output, cacheRead, cacheWrite, thinking, total };
+      };
+
+      const recomputeAgyUsage = (authoritative?: StepTokenSnapshot | null) => {
+        let inT = 0, outT = 0, crT = 0, cwT = 0, thT = 0, explicitTot = 0;
+        for (const s of stepUsages.values()) {
+          inT += s.input;
+          outT += s.output;
+          crT += s.cacheRead;
+          cwT += s.cacheWrite;
+          thT += s.thinking;
+          explicitTot += s.total;
+        }
+        if (authoritative) {
+          inT = Math.max(inT, authoritative.input);
+          outT = Math.max(outT, authoritative.output);
+          crT = Math.max(crT, authoritative.cacheRead);
+          cwT = Math.max(cwT, authoritative.cacheWrite);
+          thT = Math.max(thT, authoritative.thinking);
+          explicitTot = Math.max(explicitTot, authoritative.total);
+        }
+        usage.inputTokens = inT;
+        usage.outputTokens = outT;
+        usage.cacheReadTokens = crT;
+        usage.cacheWriteTokens = cwT;
+        usage.thinkingTokens = thT;
+        usage.totalTokens = Math.max(explicitTot, inT + outT + crT + cwT + thT);
+        req.onUsage?.({ ...usage });
+      };
+
       const onAbort = () => {
         aborted = true;
         emitActivity('warn', '실행 중단 요청됨');
@@ -159,6 +219,11 @@ export class AgyAdapter implements AgentAdapter {
       child.stderr?.on('data', (d: Buffer) => {
         const chunk = d.toString('utf8');
         stderrBuf += chunk;
+        const rlCheck = detectRateLimit(chunk);
+        if (rlCheck.limited) {
+          usage.rateLimited = true;
+          usage.rateLimitMessage = rlCheck.message;
+        }
         const line = chunk.trim().split(/\r?\n/)[0];
         if (line) {
           emitActivity('warn', `stderr: ${line.slice(0, 160)}`);
@@ -176,6 +241,10 @@ export class AgyAdapter implements AgentAdapter {
           }
 
           if (evt.event === 'init') {
+            if (typeof evt.model === 'string' && evt.model.trim()) {
+              usage.model = evt.model.trim();
+              req.onUsage?.({ ...usage });
+            }
             emitActivity('info', 'AGY 세션 초기화 완료 — 요청 분석 중...');
           } else if (evt.event === 'step_update') {
             const su = evt.step_update as Record<string, unknown> | undefined;
@@ -183,6 +252,23 @@ export class AgyAdapter implements AgentAdapter {
             const stepIdx = typeof su?.step_index === 'number' ? su.step_index : -1;
             const state = typeof su?.state === 'string' ? su.state : '';
             const stepKey = `${stepIdx}:${stepType}`;
+
+            if (typeof su?.model === 'string' && su.model.trim()) {
+              usage.model = su.model.trim();
+            }
+            const parsedStepUsage = parseUsageObj(su?.usage as Record<string, unknown> | undefined);
+            if (parsedStepUsage) {
+              const prev = stepUsages.get(stepIdx);
+              stepUsages.set(stepIdx, {
+                input: Math.max(prev?.input ?? 0, parsedStepUsage.input),
+                output: Math.max(prev?.output ?? 0, parsedStepUsage.output),
+                cacheRead: Math.max(prev?.cacheRead ?? 0, parsedStepUsage.cacheRead),
+                cacheWrite: Math.max(prev?.cacheWrite ?? 0, parsedStepUsage.cacheWrite),
+                thinking: Math.max(prev?.thinking ?? 0, parsedStepUsage.thinking),
+                total: Math.max(prev?.total ?? 0, parsedStepUsage.total),
+              });
+              recomputeAgyUsage();
+            }
 
             if (stepType === 'agent_response') {
               if (typeof su?.text_delta === 'string' && su.text_delta) {
@@ -193,11 +279,11 @@ export class AgyAdapter implements AgentAdapter {
                 streamedText += su.text_delta;
                 req.onChunk?.(su.text_delta);
               } else if (state === 'DONE' && !notifiedTextStart) {
-                const usage = su?.usage as { thinking_tokens?: number } | undefined;
-                if (usage?.thinking_tokens) {
+                const u = su?.usage as { thinking_tokens?: number } | undefined;
+                if (u?.thinking_tokens) {
                   emitActivity(
                     'thinking',
-                    `추론 완료 (약 ${usage.thinking_tokens.toLocaleString()} tokens)`
+                    `추론 완료 (약 ${u.thinking_tokens.toLocaleString()} tokens)`
                   );
                 }
               }
@@ -216,11 +302,23 @@ export class AgyAdapter implements AgentAdapter {
             if (typeof res?.conversation_id === 'string') {
               sessionId = res.conversation_id;
             }
+            if (typeof res?.model === 'string' && res.model.trim()) {
+              usage.model = res.model.trim();
+            }
+            const resUsage =
+              parseUsageObj(res?.usage as Record<string, unknown> | undefined) ||
+              parseUsageObj(res?.stats as Record<string, unknown> | undefined) ||
+              parseUsageObj(evt.usage as Record<string, unknown> | undefined);
             if (typeof res?.response === 'string') {
               finalResultText = res.response;
             }
             if (res?.status === 'ERROR' && typeof res.error === 'string') {
               errorFromResult = res.error;
+              const rlCheck = detectRateLimit(res.error);
+              if (rlCheck.limited) {
+                usage.rateLimited = true;
+                usage.rateLimitMessage = rlCheck.message;
+              }
               emitActivity('warn', `오류: ${res.error.slice(0, 160)}`);
             } else {
               const dur =
@@ -229,6 +327,8 @@ export class AgyAdapter implements AgentAdapter {
                   : ((Date.now() - start) / 1000).toFixed(1);
               emitActivity('info', `응답 완료 (${dur}s)`);
             }
+            usage.isLive = false;
+            recomputeAgyUsage(resUsage);
           }
         } catch {
           // ignore non-JSON output
@@ -267,10 +367,13 @@ export class AgyAdapter implements AgentAdapter {
         }
       }
 
+      usage.isLive = false;
       return {
         text,
         structuredJson,
         sessionId,
+        model: usage.model,
+        usage,
         durationMs: Date.now() - start,
         rawStderr: stderrBuf.trim() || undefined,
       };

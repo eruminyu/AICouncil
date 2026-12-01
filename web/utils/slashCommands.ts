@@ -3,7 +3,7 @@ import type { HostShellKind, SessionMode, SlashCommandDef } from '../../shared/t
 export type ResolvedSlashResult =
   | { kind: 'plain'; text: string }
   | { kind: 'shell'; shell?: HostShellKind; command: string }
-  | { kind: 'action'; action: 'next' | 'cycle' | 'note' | 'settings'; arg: string }
+  | { kind: 'action'; action: 'next' | 'cycle' | 'note' | 'settings' | 'usage'; arg: string }
   | {
       kind: 'prompt';
       command: SlashCommandDef;
@@ -44,6 +44,9 @@ export function resolveSlashInput(
   }
 
   // Built-in UI actions
+  if (cmdToken === '/usage' || cmdToken === '/stats' || cmdToken === '/cost') {
+    return { kind: 'action', action: 'usage', arg };
+  }
   if (cmdToken === '/settings' || cmdToken === '/model' || cmdToken === '/models') {
     return { kind: 'action', action: 'settings', arg };
   }

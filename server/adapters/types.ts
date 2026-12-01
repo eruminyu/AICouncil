@@ -1,4 +1,4 @@
-import type { ActivityItem, AgentConfig, AgentId } from '../../shared/types.js';
+import type { ActivityItem, AgentConfig, AgentId, TurnUsage } from '../../shared/types.js';
 
 export type AgentPermissionMode = 'read-only' | 'write';
 
@@ -14,6 +14,7 @@ export interface AgentRunRequest {
   signal?: AbortSignal;
   onChunk?: (chunk: string) => void;
   onActivity?: (item: ActivityItem) => void;
+  onUsage?: (usage: TurnUsage) => void;
   onStatus?: (status: string) => void;
 }
 
@@ -21,6 +22,8 @@ export interface AgentRunResult {
   text: string;
   structuredJson?: unknown;
   sessionId?: string;
+  model?: string;
+  usage?: TurnUsage;
   durationMs: number;
   rawStderr?: string;
 }

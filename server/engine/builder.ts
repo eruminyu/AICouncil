@@ -8,7 +8,7 @@ import type {
   TaskItem,
 } from '../../shared/types.js';
 import { loadConfig } from '../config.js';
-import { getAdapter } from '../adapters/registry.js';
+import { runTrackedAgent } from '../usage/tracker.js';
 import { readPinnedFiles, saveBuildReviewArtifact } from '../workspace/files.js';
 import { parseTasksMarkdown, setTaskCompletedInMarkdown } from '../workspace/tasks.js';
 import { createWorkspaceTracker, type SnapshotCapture } from '../workspace/tracker.js';
@@ -220,50 +220,67 @@ export async function runBuildTaskLoop(params: {
         });
         pendingHint = undefined;
 
-        const workerAdapter = getAdapter(session.workerAgent);
-        const workerRes = await workerAdapter.run({
-          cwd: session.projectPath,
-          systemPrompt: workerPrompt.systemPrompt,
-          prompt: workerPrompt.prompt,
-          permissionMode: 'write',
-          agentConfig: config.agents[session.workerAgent],
-          ultraBoost: attemptUltra,
-          signal: ctrl.signal,
-          onActivity: (item) => {
-            const tagged = { ...item, text: `[Worker] ${item.text}` };
-            const list = attempt.activities ?? [];
-            if (
-              tagged.kind === 'thinking' &&
-              list.length > 0 &&
-              list[list.length - 1].kind === 'thinking'
-            ) {
-              attempt.activities = [...list.slice(0, -1), tagged];
-            } else {
-              attempt.activities = [...list.slice(-49), tagged];
-            }
-            eventBus.emit(session.id, {
-              type: 'build_activity',
-              sessionId: session.id,
-              attemptId: attempt.id,
-              item: tagged,
-            });
-            eventBus.emit(session.id, {
-              type: 'status',
-              sessionId: session.id,
-              message: `[${task.id}] ${tagged.text}`,
-            });
-          },
-          onChunk: (chunk) => {
-            attempt.workerOutput += chunk;
-            eventBus.emit(session.id, {
-              type: 'build_worker_delta',
-              sessionId: session.id,
-              attemptId: attempt.id,
-              chunk,
-            });
+        const workerRes = await runTrackedAgent({
+          agentId: session.workerAgent,
+          mode: 'build',
+          sessionId: session.id,
+          projectPath: session.projectPath,
+          slotLabel: `Worker [${task.id}]`,
+          request: {
+            cwd: session.projectPath,
+            systemPrompt: workerPrompt.systemPrompt,
+            prompt: workerPrompt.prompt,
+            permissionMode: 'write',
+            agentConfig: config.agents[session.workerAgent],
+            ultraBoost: attemptUltra,
+            signal: ctrl.signal,
+            onUsage: (usage) => {
+              attempt.workerUsage = usage;
+              eventBus.emit(session.id, {
+                type: 'build_usage',
+                sessionId: session.id,
+                attemptId: attempt.id,
+                role: 'worker',
+                usage,
+              });
+            },
+            onActivity: (item) => {
+              const tagged = { ...item, text: `[Worker] ${item.text}` };
+              const list = attempt.activities ?? [];
+              if (
+                tagged.kind === 'thinking' &&
+                list.length > 0 &&
+                list[list.length - 1].kind === 'thinking'
+              ) {
+                attempt.activities = [...list.slice(0, -1), tagged];
+              } else {
+                attempt.activities = [...list.slice(-49), tagged];
+              }
+              eventBus.emit(session.id, {
+                type: 'build_activity',
+                sessionId: session.id,
+                attemptId: attempt.id,
+                item: tagged,
+              });
+              eventBus.emit(session.id, {
+                type: 'status',
+                sessionId: session.id,
+                message: `[${task.id}] ${tagged.text}`,
+              });
+            },
+            onChunk: (chunk) => {
+              attempt.workerOutput += chunk;
+              eventBus.emit(session.id, {
+                type: 'build_worker_delta',
+                sessionId: session.id,
+                attemptId: attempt.id,
+                chunk,
+              });
+            },
           },
         });
         attempt.workerOutput = workerRes.text || attempt.workerOutput;
+        attempt.workerUsage = workerRes.usage || attempt.workerUsage;
 
         if (ctrl.signal.aborted) {
           attempt.status = 'aborted';
@@ -325,50 +342,67 @@ export async function runBuildTaskLoop(params: {
           verifyOutput: attempt.verifyOutput,
         });
 
-        const reviewerAdapter = getAdapter(session.reviewerAgent);
         let reviewerStream = '';
-        const reviewRes = await reviewerAdapter.run({
-          cwd: session.projectPath,
-          systemPrompt: reviewerPrompt.systemPrompt,
-          prompt: reviewerPrompt.prompt,
-          permissionMode: 'read-only',
-          agentConfig: config.agents[session.reviewerAgent],
-          jsonSchema: REVIEW_VERDICT_SCHEMA,
-          signal: ctrl.signal,
-          onActivity: (item) => {
-            const tagged = { ...item, text: `[Reviewer] ${item.text}` };
-            const list = attempt.activities ?? [];
-            if (
-              tagged.kind === 'thinking' &&
-              list.length > 0 &&
-              list[list.length - 1].kind === 'thinking'
-            ) {
-              attempt.activities = [...list.slice(0, -1), tagged];
-            } else {
-              attempt.activities = [...list.slice(-49), tagged];
-            }
-            eventBus.emit(session.id, {
-              type: 'build_activity',
-              sessionId: session.id,
-              attemptId: attempt.id,
-              item: tagged,
-            });
-            eventBus.emit(session.id, {
-              type: 'status',
-              sessionId: session.id,
-              message: `[${task.id}] ${tagged.text}`,
-            });
-          },
-          onChunk: (chunk) => {
-            reviewerStream += chunk;
-            eventBus.emit(session.id, {
-              type: 'build_reviewer_delta',
-              sessionId: session.id,
-              attemptId: attempt.id,
-              chunk,
-            });
+        const reviewRes = await runTrackedAgent({
+          agentId: session.reviewerAgent,
+          mode: 'build',
+          sessionId: session.id,
+          projectPath: session.projectPath,
+          slotLabel: `Reviewer [${task.id}]`,
+          request: {
+            cwd: session.projectPath,
+            systemPrompt: reviewerPrompt.systemPrompt,
+            prompt: reviewerPrompt.prompt,
+            permissionMode: 'read-only',
+            agentConfig: config.agents[session.reviewerAgent],
+            jsonSchema: REVIEW_VERDICT_SCHEMA,
+            signal: ctrl.signal,
+            onUsage: (usage) => {
+              attempt.reviewerUsage = usage;
+              eventBus.emit(session.id, {
+                type: 'build_usage',
+                sessionId: session.id,
+                attemptId: attempt.id,
+                role: 'reviewer',
+                usage,
+              });
+            },
+            onActivity: (item) => {
+              const tagged = { ...item, text: `[Reviewer] ${item.text}` };
+              const list = attempt.activities ?? [];
+              if (
+                tagged.kind === 'thinking' &&
+                list.length > 0 &&
+                list[list.length - 1].kind === 'thinking'
+              ) {
+                attempt.activities = [...list.slice(0, -1), tagged];
+              } else {
+                attempt.activities = [...list.slice(-49), tagged];
+              }
+              eventBus.emit(session.id, {
+                type: 'build_activity',
+                sessionId: session.id,
+                attemptId: attempt.id,
+                item: tagged,
+              });
+              eventBus.emit(session.id, {
+                type: 'status',
+                sessionId: session.id,
+                message: `[${task.id}] ${tagged.text}`,
+              });
+            },
+            onChunk: (chunk) => {
+              reviewerStream += chunk;
+              eventBus.emit(session.id, {
+                type: 'build_reviewer_delta',
+                sessionId: session.id,
+                attemptId: attempt.id,
+                chunk,
+              });
+            },
           },
         });
+        attempt.reviewerUsage = reviewRes.usage || attempt.reviewerUsage;
 
         const verdict = parseVerdict(
           reviewRes.structuredJson,
