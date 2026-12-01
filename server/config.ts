@@ -23,9 +23,19 @@ function resolveAppRoot(): string {
 }
 
 const APP_ROOT = resolveAppRoot();
-const DATA_DIR = path.join(APP_ROOT, 'data');
-const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
 const LEGACY_CONFIG_PATH = path.join(APP_ROOT, 'dist', 'server', 'data', 'config.json');
+
+export function getDataDir(): string {
+  const envDir = (process.env.AICOUNCIL_DATA_DIR || '').trim();
+  if (envDir) {
+    return path.resolve(envDir);
+  }
+  return path.join(APP_ROOT, 'data');
+}
+
+export function getConfigPath(): string {
+  return path.join(getDataDir(), 'config.json');
+}
 
 export const DEFAULT_ROLE_PRESETS: RolePreset[] = [
   {
@@ -151,19 +161,21 @@ let cachedConfig: AppConfig | null = null;
 
 export async function loadConfig(): Promise<AppConfig> {
   if (cachedConfig) return cachedConfig;
-  await fs.mkdir(DATA_DIR, { recursive: true });
+  const dataDir = getDataDir();
+  const configPath = getConfigPath();
+  await fs.mkdir(dataDir, { recursive: true });
 
   // Migrate legacy dist/server/data/config.json if present and root data/config.json is missing
-  if (!fsSync.existsSync(CONFIG_PATH) && fsSync.existsSync(LEGACY_CONFIG_PATH)) {
+  if (!process.env.AICOUNCIL_DATA_DIR && !fsSync.existsSync(configPath) && fsSync.existsSync(LEGACY_CONFIG_PATH)) {
     try {
-      await fs.copyFile(LEGACY_CONFIG_PATH, CONFIG_PATH);
+      await fs.copyFile(LEGACY_CONFIG_PATH, configPath);
     } catch {
       // ignore migration error
     }
   }
 
   try {
-    const raw = await fs.readFile(CONFIG_PATH, 'utf8');
+    const raw = await fs.readFile(configPath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<AppConfig>;
     const mergedAgents: Record<AgentId, AgentConfig> = {
       claude: { ...DEFAULT_CONFIG.agents.claude, ...parsed.agents?.claude },
@@ -182,6 +194,7 @@ export async function loadConfig(): Promise<AppConfig> {
       recentProjects: cleanedRecent,
       defaultDebateRounds: parsed.defaultDebateRounds ?? DEFAULT_CONFIG.defaultDebateRounds,
       maxAutoRetries: parsed.maxAutoRetries ?? DEFAULT_CONFIG.maxAutoRetries,
+      remoteAccess: parsed.remoteAccess,
     };
   } catch {
     const fresh = structuredClone(DEFAULT_CONFIG);
@@ -204,9 +217,11 @@ export async function loadConfig(): Promise<AppConfig> {
 }
 
 export async function saveConfig(next: AppConfig): Promise<AppConfig> {
-  await fs.mkdir(DATA_DIR, { recursive: true });
+  const dataDir = getDataDir();
+  const configPath = getConfigPath();
+  await fs.mkdir(dataDir, { recursive: true });
   cachedConfig = next;
-  await fs.writeFile(CONFIG_PATH, JSON.stringify(next, null, 2), 'utf8');
+  await fs.writeFile(configPath, JSON.stringify(next, null, 2), 'utf8');
   return next;
 }
 

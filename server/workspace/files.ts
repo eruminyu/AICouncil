@@ -198,6 +198,7 @@ export async function listSessions(projectPath: string): Promise<SessionSummary[
         runStatus: s.runStatus,
         updatedAt: s.updatedAt,
         turnCount: s.turns.length,
+        relayTurnCount: Array.isArray(s.relayTurns) ? s.relayTurns.length : 0,
         tasksDone: s.tasks.filter((t) => t.completed).length,
         tasksTotal: s.tasks.length,
       });
@@ -215,11 +216,13 @@ export async function loadSession(projectPath: string, sessionId: string): Promi
   const raw = await fs.readFile(path.join(dir, 'session.json'), 'utf8');
   const state = JSON.parse(raw) as SessionState;
 
-  // Also refresh SPEC.md and TASKS.md if user edited them directly in IDE
+  // Also refresh SPEC.md, TASKS.md, and HANDOFF.md if user edited them directly in IDE
   const spec = await fs.readFile(path.join(dir, 'SPEC.md'), 'utf8').catch(() => null);
   if (spec !== null) state.specMarkdown = spec;
   const tasksMd = await fs.readFile(path.join(dir, 'TASKS.md'), 'utf8').catch(() => null);
   if (tasksMd !== null) state.tasksMarkdown = tasksMd;
+  const handoffMd = await fs.readFile(path.join(dir, 'HANDOFF.md'), 'utf8').catch(() => null);
+  if (handoffMd !== null) state.handoffMarkdown = handoffMd;
 
   return state;
 }
@@ -317,6 +320,63 @@ function renderReviewMarkdown(attempt: BuildAttempt): string {
   return lines.join('\n');
 }
 
+function renderRelayHistoryMarkdown(session: SessionState): string {
+  const lines: string[] = [
+    `# ${session.title} — 핸드오프 릴레이 기록`,
+    '',
+    `- **프로젝트**: \`${session.projectPath}\``,
+    `- **과제**: ${session.agenda || '(미입력)'}`,
+    `- **최근 갱신**: ${session.updatedAt}`,
+    '',
+    '---',
+    '',
+  ];
+
+  for (const turn of session.relayTurns ?? []) {
+    const tag =
+      turn.kind === 'user'
+        ? '👤 사용자 (PM)'
+        : `${turn.slotName} (${(turn.agentId ?? '').toUpperCase()} · ${turn.permissionMode ?? 'write'})`;
+    lines.push(`### Turn #${turn.turnNumber} · ${tag}${turn.ultraBoost ? ' [ULTRA]' : ''}`);
+    lines.push(`> 시각: ${turn.createdAt} · 상태: ${turn.status}`);
+    lines.push('');
+    lines.push(turn.content || '(내용 없음)');
+    if (turn.diffFiles && turn.diffFiles.length > 0) {
+      lines.push('', '**변경 파일**:');
+      for (const f of turn.diffFiles) {
+        lines.push(`- [${f.status}] \`${f.path}\` (+${f.additions} / -${f.deletions})`);
+      }
+    }
+    lines.push('', '---', '');
+  }
+
+  return lines.join('\n');
+}
+
+export async function readSingleProjectFile(
+  projectPath: string,
+  relPath: string,
+  maxBytes = 256_000
+): Promise<{ path: string; content: string; truncated: boolean; size: number }> {
+  const root = path.resolve(projectPath);
+  const abs = path.resolve(root, relPath);
+  if (!abs.startsWith(root + path.sep) && abs !== root) {
+    throw new Error('프로젝트 폴더 외부 파일에는 접근할 수 없습니다.');
+  }
+  const buf = await fs.readFile(abs);
+  if (buf.subarray(0, 512).includes(0)) {
+    throw new Error('바이너리 파일은 텍스트 뷰어로 표시할 수 없습니다.');
+  }
+  const truncated = buf.byteLength > maxBytes;
+  const slice = truncated ? buf.subarray(0, maxBytes) : buf;
+  return {
+    path: relPath,
+    content: slice.toString('utf8'),
+    truncated,
+    size: buf.byteLength,
+  };
+}
+
 export async function saveSession(session: SessionState): Promise<void> {
   session.updatedAt = new Date().toISOString();
   const dir = getSessionDir(session.projectPath, session.id);
@@ -330,6 +390,12 @@ export async function saveSession(session: SessionState): Promise<void> {
   }
   if (session.tasksMarkdown.trim()) {
     await fs.writeFile(path.join(dir, 'TASKS.md'), session.tasksMarkdown, 'utf8');
+  }
+  if (session.handoffMarkdown?.trim()) {
+    await fs.writeFile(path.join(dir, 'HANDOFF.md'), session.handoffMarkdown, 'utf8');
+  }
+  if (session.relayTurns && session.relayTurns.length > 0) {
+    await fs.writeFile(path.join(dir, 'relay_history.md'), renderRelayHistoryMarkdown(session), 'utf8');
   }
 }
 

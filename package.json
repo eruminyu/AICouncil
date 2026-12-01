@@ -1,9 +1,10 @@
 {
   "name": "ai-council",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
-  "description": "Lightweight local Windows multi-agent debate and build-review orchestrator (Claude Code CLI + AGY CLI + optional Codex CLI)",
+  "description": "Local & Tailscale remote multi-agent AI orchestrator (Handoff Relay, Debate, Build & Review + Slash Commands + PowerShell/CMD Console) for Claude Code, AGY, and Codex CLIs",
   "type": "module",
+  "main": "electron/main.cjs",
   "scripts": {
     "dev": "concurrently -k -n server,web -c cyan,magenta \"npm run dev:server\" \"npm run dev:web\"",
     "dev:server": "tsx watch server/index.ts",
@@ -12,7 +13,51 @@
     "build:web": "vite build",
     "build:server": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.web.json --noEmit",
-    "start": "node dist/server/server/index.js"
+    "start": "node dist/server/server/index.js",
+    "start:remote": "node dist/server/server/index.js --remote",
+    "electron:start": "npm run build && electron .",
+    "dist:win": "npm run build && electron-builder --win portable",
+    "dist:win:setup": "npm run build && electron-builder --win nsis",
+    "dist:win:all": "npm run build && electron-builder --win portable nsis"
+  },
+  "build": {
+    "appId": "com.eruminyu.aicouncil",
+    "productName": "AICouncil",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "asar": true,
+    "files": [
+      "electron/**/*",
+      "dist/web/**/*",
+      "dist/server/**/*",
+      "build/icon.png",
+      "build/icon.ico",
+      "package.json",
+      "!data/**",
+      "!.ai-council/**",
+      "!release/**"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "AICouncil-${version}-Portable-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "AICouncil-${version}-Setup-${arch}.${ext}"
+    }
   },
   "dependencies": {
     "cors": "^2.8.5",
@@ -31,6 +76,8 @@
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.2",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2",
     "vite": "^6.2.1"

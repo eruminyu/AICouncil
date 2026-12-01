@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   Play,
   Square,
   ArrowLeftRight,
@@ -11,58 +12,95 @@ import {
   Send,
   FileEdit,
   Rocket,
+  RotateCw,
 } from 'lucide-react';
 import type {
   AgentHealth,
   AgentId,
   DebateTurn,
+  HostShellKind,
   RolePreset,
   SessionState,
+  SlashCommandDef,
 } from '../../shared/types';
+import { resolveSlashInput } from '../utils/slashCommands';
 import { MarkdownView } from './MarkdownView';
 import { ActivityFeed, ElapsedTimer } from './ActivityFeed';
+import { SlashCommandInput } from './SlashCommandInput';
 
 interface DebateViewProps {
   session: SessionState;
   agents: AgentHealth[];
   rolePresets: RolePreset[];
+  slashCommands: SlashCommandDef[];
   statusMessage: string;
   onPatchSession: (patch: Partial<SessionState>) => void;
   onRunDebate: (steering?: string, ultraBoost?: boolean) => void;
   onRunThirdOpinion: (agentId: AgentId, steering?: string, ultraBoost?: boolean) => void;
+  onRetryTurn: (turnId: string, ultraBoost?: boolean) => void;
   onFinalize: () => void;
   onAbort: () => void;
   onOpenSpecEditor: () => void;
+  onRunInShell: (command: string, shell?: HostShellKind) => void;
+  onOpenSettings: () => void;
 }
 
 export function DebateView({
   session,
   agents,
   rolePresets,
+  slashCommands,
   statusMessage,
   onPatchSession,
   onRunDebate,
   onRunThirdOpinion,
+  onRetryTurn,
   onFinalize,
   onAbort,
   onOpenSpecEditor,
+  onRunInShell,
+  onOpenSettings,
 }: DebateViewProps) {
   const [agendaDraft, setAgendaDraft] = useState(session.agenda);
   const [steering, setSteering] = useState('');
   const [ultraBoost, setUltraBoost] = useState(false);
   const [splitView, setSplitView] = useState(true);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef(true);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+
+  const handleDebateScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
+    isNearBottomRef.current = near;
+    setShowScrollBottom(!near && el.scrollHeight > el.clientHeight + 120);
+  };
+
+  const scrollDebateToBottom = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
+  };
 
   useEffect(() => {
     setAgendaDraft(session.agenda);
     setUltraBoost(false);
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
   }, [session.id, session.agenda]);
 
   useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    const el = scrollRef.current;
+    if (!el) return;
+    if (isNearBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    } else {
+      setShowScrollBottom(el.scrollHeight > el.clientHeight + 120);
     }
-  }, [session.turns.length]);
+  }, [session.turns]);
 
   const enabledAgents = agents.filter((a) => a.enabled);
   const codexAgent = enabledAgents.find((a) => a.id === 'codex');
@@ -86,21 +124,60 @@ export function DebateView({
   };
 
   const handleRun = () => {
+    const rawNote = steering.trim();
+    if (rawNote.startsWith('/')) {
+      const resolved = resolveSlashInput(rawNote, slashCommands, 'debate');
+      if (resolved.kind === 'shell') {
+        setSteering('');
+        onRunInShell(resolved.command, resolved.shell);
+        return;
+      }
+      if (resolved.kind === 'action' && resolved.action === 'settings') {
+        setSteering('');
+        onOpenSettings();
+        return;
+      }
+      if (resolved.kind === 'prompt') {
+        commitAgenda();
+        const useUltra = ultraBoost || Boolean(resolved.ultraBoost);
+        setSteering('');
+        setUltraBoost(false);
+        onRunDebate(resolved.expandedText, useUltra);
+        return;
+      }
+    }
     commitAgenda();
-    const note = steering.trim();
     const useUltra = ultraBoost;
     setSteering('');
     setUltraBoost(false); // 1회성: 전송 즉시 자동 해제
-    onRunDebate(note || undefined, useUltra);
+    onRunDebate(rawNote || undefined, useUltra);
   };
 
   const handleCodexOpinion = () => {
+    const rawNote = steering.trim();
+    let finalNote = rawNote;
+    let useUltra = ultraBoost;
+    if (rawNote.startsWith('/')) {
+      const resolved = resolveSlashInput(rawNote, slashCommands, 'debate');
+      if (resolved.kind === 'shell') {
+        setSteering('');
+        onRunInShell(resolved.command, resolved.shell);
+        return;
+      }
+      if (resolved.kind === 'action' && resolved.action === 'settings') {
+        setSteering('');
+        onOpenSettings();
+        return;
+      }
+      if (resolved.kind === 'prompt') {
+        finalNote = resolved.expandedText;
+        useUltra = useUltra || Boolean(resolved.ultraBoost);
+      }
+    }
     commitAgenda();
-    const note = steering.trim();
-    const useUltra = ultraBoost;
     setSteering('');
     setUltraBoost(false); // 1회성: 전송 즉시 자동 해제
-    onRunThirdOpinion('codex', note || undefined, useUltra);
+    onRunThirdOpinion('codex', finalNote || undefined, useUltra);
   };
 
   const renderTurnCard = (turn: DebateTurn) => (
@@ -120,6 +197,26 @@ export function DebateView({
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: '#8b98ab' }}>
           <ElapsedTimer startedAt={turn.createdAt} active={turn.status === 'streaming'} />
           {turn.durationMs ? `${(turn.durationMs / 1000).toFixed(1)}s` : ''}
+          {(turn.slot === 'A' || turn.slot === 'B' || turn.slot === 'C') && !isRunning && (
+            <button
+              className={`btn-sm ${
+                turn.status === 'error' || turn.status === 'aborted' || !turn.content.trim()
+                  ? 'btn-danger'
+                  : 'btn-ghost'
+              }`}
+              onClick={() => {
+                const useUltra = ultraBoost ? true : undefined;
+                if (ultraBoost) setUltraBoost(false);
+                onRetryTurn(turn.id, useUltra);
+              }}
+              title="이전 턴들은 유지한 채 이 AI 턴만 다시 실행합니다"
+            >
+              <RotateCw size={12} />
+              {turn.status === 'error' || turn.status === 'aborted' || !turn.content.trim()
+                ? '이 턴 재시도'
+                : '재시도'}
+            </button>
+          )}
         </div>
       </div>
       <div className="turn-body">
@@ -259,57 +356,73 @@ export function DebateView({
       )}
 
       {/* Turns Display */}
-      <div className="content-scroll" ref={scrollRef}>
-        {session.turns.length === 0 ? (
-          <div className="empty-box" style={{ margin: 'auto', maxWidth: 520 }}>
-            <h3 style={{ marginTop: 0, color: '#e6edf3' }}>역할 분리 듀얼 토론을 시작해 보세요</h3>
-            <p style={{ marginBottom: 8 }}>
-              위 안건을 입력하고 <strong>토론 시작</strong>을 누르면, <strong>{session.agentA.toUpperCase()}</strong>가
-              초안을 제안하고 <strong>{session.agentB.toUpperCase()}</strong>가 레드팀 관점으로 반박합니다.
-            </p>
-            <p style={{ margin: 0, fontSize: 12.5 }}>
-              토론 중에는 원본 프로젝트 파일이 절대 수정되지 않습니다 (Read-Only 격리).
-            </p>
-          </div>
-        ) : (
-          groupedRounds.map(([round, turns]) => {
-            const userTurns = turns.filter((t) => t.slot === 'user');
-            const pairTurns = turns.filter((t) => t.slot === 'A' || t.slot === 'B');
-            const extraTurns = turns.filter((t) => t.slot === 'C' || t.slot === 'summary');
+      <div className="relay-feed-wrap">
+        <div className="content-scroll" ref={scrollRef} onScroll={handleDebateScroll}>
+          {session.turns.length === 0 ? (
+            <div className="empty-box" style={{ margin: 'auto', maxWidth: 520 }}>
+              <h3 style={{ marginTop: 0, color: '#e6edf3' }}>역할 분리 듀얼 토론을 시작해 보세요</h3>
+              <p style={{ marginBottom: 8 }}>
+                위 안건을 입력하고 <strong>토론 시작</strong>을 누르면, <strong>{session.agentA.toUpperCase()}</strong>가
+                초안을 제안하고 <strong>{session.agentB.toUpperCase()}</strong>가 레드팀 관점으로 반박합니다.
+              </p>
+              <p style={{ margin: 0, fontSize: 12.5 }}>
+                토론 중에는 원본 프로젝트 파일이 절대 수정되지 않습니다 (Read-Only 격리).
+              </p>
+            </div>
+          ) : (
+            groupedRounds.map(([round, turns]) => {
+              const userTurns = turns.filter((t) => t.slot === 'user');
+              const pairTurns = turns.filter((t) => t.slot === 'A' || t.slot === 'B');
+              const extraTurns = turns.filter((t) => t.slot === 'C' || t.slot === 'summary');
 
-            return (
-              <div key={round} className="round-block">
-                <div className="round-divider">Round {round}</div>
-                {userTurns.map(renderTurnCard)}
-                {pairTurns.length > 0 &&
-                  (splitView ? (
-                    <div className="split-grid">{pairTurns.map(renderTurnCard)}</div>
-                  ) : (
-                    pairTurns.map(renderTurnCard)
-                  ))}
-                {extraTurns.map(renderTurnCard)}
-              </div>
-            );
-          })
+              return (
+                <div key={round} className="round-block">
+                  <div className="round-divider">Round {round}</div>
+                  {userTurns.map(renderTurnCard)}
+                  {pairTurns.length > 0 &&
+                    (splitView ? (
+                      <div className="split-grid">{pairTurns.map(renderTurnCard)}</div>
+                    ) : (
+                      pairTurns.map(renderTurnCard)
+                    ))}
+                  {extraTurns.map(renderTurnCard)}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {showScrollBottom && (
+          <button
+            type="button"
+            className="scroll-bottom-pill"
+            onClick={scrollDebateToBottom}
+            title="맨 아래 최신 응답으로 이동"
+          >
+            <ArrowDown size={13} />
+            {isRunning ? '실시간 진행 보기' : '최신 답변으로'}
+          </button>
         )}
       </div>
 
       {/* Bottom Human-in-the-loop Steering Dock */}
       <div className="steering-dock">
         <div className="steering-row">
-          <textarea
+          <SlashCommandInput
+            multiline
+            mode="debate"
+            commands={slashCommands}
             placeholder={
               session.turns.length === 0
-                ? '추가 방향 지시가 있다면 입력 (선택사항)'
-                : '중간 개입 코멘트를 입력하세요 (예: "B의 2번 지적은 수용하되 초경량 구조 유지해줘")'
+                ? '추가 방향 지시 또는 /명령어 입력 (/plan, /boost, /grill, /ps, /cmd ... · Ctrl+Enter 실행)'
+                : '중간 개입 코멘트 또는 /명령어 입력 (예: "/grill", "/boost ...", "B의 2번 지적은 수용해줘" · Ctrl+Enter)'
             }
             value={steering}
             disabled={isRunning}
-            onChange={(e) => setSteering(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                e.preventDefault();
-                if (!isRunning && agendaDraft.trim()) handleRun();
+            onChange={setSteering}
+            onSubmit={() => {
+              if (!isRunning && (agendaDraft.trim() || steering.trim().startsWith('/'))) {
+                handleRun();
               }
             }}
           />

@@ -149,8 +149,12 @@ export function Sidebar({
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div className="session-item-title">{s.title}</div>
                   <div className="session-item-meta">
-                    <span>{s.mode === 'debate' ? '토론' : '제작'}</span>
-                    <span>· 턴 {s.turnCount}</span>
+                    <span>
+                      {s.mode === 'relay' ? '릴레이' : s.mode === 'debate' ? '토론' : '제작'}
+                    </span>
+                    <span>
+                      · 턴 {s.mode === 'relay' ? (s.relayTurnCount ?? 0) : s.turnCount}
+                    </span>
                     {s.tasksTotal > 0 && (
                       <span>
                         · 태스크 {s.tasksDone}/{s.tasksTotal}

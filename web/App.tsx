@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useState } from 'react';
-import { FolderOpen, Plus } from 'lucide-react';
+import { FolderOpen, Plus, Terminal } from 'lucide-react';
 import type {
   AgentHealth,
   AgentId,
   AgentModelsMap,
   AppConfig,
   FileNode,
+  HostShellKind,
   ProjectInfo,
+  RemoteAccessInfo,
   SSEEvent,
   SessionMode,
   SessionState,
   SessionSummary,
+  SlashCommandDef,
   TaskItem,
 } from '../shared/types';
 import { api } from './api';
@@ -18,10 +21,21 @@ import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { DebateView } from './components/DebateView';
 import { BuildView } from './components/BuildView';
+import { RelayView } from './components/RelayView';
 import { SpecEditorModal } from './components/SpecEditorModal';
 import { SettingsModal } from './components/SettingsModal';
+import { FolderBrowserModal } from './components/FolderBrowserModal';
+import { RemoteAccessModal } from './components/RemoteAccessModal';
+import { RemoteLoginGate } from './components/RemoteLoginGate';
+import {
+  HostConsoleDrawer,
+  type PendingConsoleRequest,
+} from './components/HostConsoleDrawer';
 
 export function App() {
+  const [authLoading, setAuthLoading] = useState(true);
+  const [remoteInfo, setRemoteInfo] = useState<RemoteAccessInfo | null>(null);
+
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [agents, setAgents] = useState<AgentHealth[]>([]);
   const [modelsMap, setModelsMap] = useState<AgentModelsMap>({
@@ -29,6 +43,7 @@ export function App() {
     agy: [],
     codex: [],
   });
+  const [slashCommands, setSlashCommands] = useState<SlashCommandDef[]>([]);
   const [project, setProject] = useState<ProjectInfo | null>(null);
   const [tree, setTree] = useState<FileNode[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -38,12 +53,30 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showSpecEditor, setShowSpecEditor] = useState(false);
+  const [showFolderBrowser, setShowFolderBrowser] = useState(false);
+  const [showRemoteModal, setShowRemoteModal] = useState(false);
+  const [showHostConsole, setShowHostConsole] = useState(false);
+  const [pendingConsoleRun, setPendingConsoleRun] = useState<PendingConsoleRequest | null>(null);
+
+  const runCommandInWebConsole = useCallback((command: string, shell?: HostShellKind) => {
+    setPendingConsoleRun({ command, shell });
+    setShowHostConsole(true);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => {
       setToast((cur) => (cur === msg ? null : cur));
     }, 4500);
+  }, []);
+
+  const refreshSlashCommands = useCallback(async (projectPath?: string) => {
+    try {
+      const res = await api.listSlashCommands(projectPath);
+      setSlashCommands(res.commands);
+    } catch {
+      // ignore
+    }
   }, []);
 
   const openProjectByPath = useCallback(
@@ -54,6 +87,7 @@ export function App() {
         setTree(res.tree);
         setSessions(res.sessions);
         setConfig((prev) => (prev ? { ...prev, recentProjects: res.recentProjects } : prev));
+        void refreshSlashCommands(res.project.rootPath);
 
         if (res.sessions.length > 0) {
           const loaded = await api.getSession(res.project.rootPath, res.sessions[0].id);
@@ -65,30 +99,59 @@ export function App() {
         showToast(err instanceof Error ? err.message : String(err));
       }
     },
-    [showToast]
+    [showToast, refreshSlashCommands]
   );
 
-  // Initial load: health + config + live models catalog + auto-open last recent project
+  // Global keyboard shortcut: Ctrl+` toggles in-page PowerShell/CMD console drawer
   useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === '`' || e.code === 'Backquote')) {
+        e.preventDefault();
+        setShowHostConsole((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Step 1: Check authentication / remote host status
+  useEffect(() => {
+    void (async () => {
+      try {
+        const info = await api.getAuthStatus();
+        setRemoteInfo(info);
+      } catch (err) {
+        showToast(`서버 연결 실패: ${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        setAuthLoading(false);
+      }
+    })();
+  }, [showToast]);
+
+  const isAuthenticated = !remoteInfo || !remoteInfo.requiresAuth || remoteInfo.authenticated;
+
+  // Step 2: Load Council config/health + slash commands + open last recent project once authenticated
+  useEffect(() => {
+    if (authLoading || !isAuthenticated) return;
     void (async () => {
       try {
         const [health, cfg] = await Promise.all([api.getHealth(), api.getConfig()]);
         setAgents(health.agents);
         setConfig(cfg);
-        // Preload model catalogs in background so Settings dropdown opens instantly with saved selection
         void api.getAllModels(false).then((m) => setModelsMap(m.models)).catch(() => {});
+        void refreshSlashCommands(cfg.recentProjects[0]);
         if (cfg.recentProjects.length > 0) {
           await openProjectByPath(cfg.recentProjects[0]);
         }
       } catch (err) {
-        showToast(`서버 연결 실패: ${err instanceof Error ? err.message : String(err)}`);
+        showToast(`초기 로드 실패: ${err instanceof Error ? err.message : String(err)}`);
       }
     })();
-  }, [openProjectByPath, showToast]);
+  }, [authLoading, isAuthenticated, openProjectByPath, refreshSlashCommands, showToast]);
 
-  // SSE subscription for active session
+  // SSE subscription for active Council session
   useEffect(() => {
-    if (!activeSession) return;
+    if (!activeSession || !isAuthenticated) return;
     const sessionId = activeSession.id;
     const projectPath = activeSession.projectPath;
 
@@ -120,11 +183,17 @@ export function App() {
           if (!prev || prev.id !== evt.sessionId) return prev;
           return {
             ...prev,
-            turns: prev.turns.map((t) =>
-              t.id === evt.turnId
-                ? { ...t, activities: [...(t.activities ?? []).slice(-39), evt.item] }
-                : t
-            ),
+            turns: prev.turns.map((t) => {
+              if (t.id !== evt.turnId) return t;
+              const list = t.activities ?? [];
+              const nextList =
+                evt.item.kind === 'thinking' &&
+                list.length > 0 &&
+                list[list.length - 1].kind === 'thinking'
+                  ? [...list.slice(0, -1), evt.item]
+                  : [...list.slice(-39), evt.item];
+              return { ...t, activities: nextList };
+            }),
           };
         });
       } else if (evt.type === 'turn_completed') {
@@ -135,6 +204,57 @@ export function App() {
             turns: prev.turns.map((t) => (t.id === evt.turn.id ? evt.turn : t)),
           };
         });
+      } else if (evt.type === 'relay_turn_started') {
+        setActiveSession((prev) => {
+          if (!prev || prev.id !== evt.sessionId) return prev;
+          const list = prev.relayTurns ?? [];
+          const exists = list.some((t) => t.id === evt.turn.id);
+          return {
+            ...prev,
+            relayTurns: exists
+              ? list.map((t) => (t.id === evt.turn.id ? evt.turn : t))
+              : [...list, evt.turn],
+          };
+        });
+      } else if (evt.type === 'relay_turn_delta') {
+        setActiveSession((prev) => {
+          if (!prev || prev.id !== evt.sessionId) return prev;
+          return {
+            ...prev,
+            relayTurns: (prev.relayTurns ?? []).map((t) =>
+              t.id === evt.turnId ? { ...t, content: t.content + evt.chunk } : t
+            ),
+          };
+        });
+      } else if (evt.type === 'relay_turn_activity') {
+        setActiveSession((prev) => {
+          if (!prev || prev.id !== evt.sessionId) return prev;
+          return {
+            ...prev,
+            relayTurns: (prev.relayTurns ?? []).map((t) => {
+              if (t.id !== evt.turnId) return t;
+              const list = t.activities ?? [];
+              const nextList =
+                evt.item.kind === 'thinking' &&
+                list.length > 0 &&
+                list[list.length - 1].kind === 'thinking'
+                  ? [...list.slice(0, -1), evt.item]
+                  : [...list.slice(-49), evt.item];
+              return { ...t, activities: nextList };
+            }),
+          };
+        });
+      } else if (evt.type === 'relay_turn_completed') {
+        setActiveSession((prev) => {
+          if (!prev || prev.id !== evt.sessionId) return prev;
+          return {
+            ...prev,
+            relayTurns: (prev.relayTurns ?? []).map((t) =>
+              t.id === evt.turn.id ? evt.turn : t
+            ),
+          };
+        });
+        void api.refreshTree(projectPath).then((r) => setTree(r.tree)).catch(() => {});
       } else if (evt.type === 'build_attempt_updated') {
         setActiveSession((prev) => {
           if (!prev || prev.id !== evt.sessionId) return prev;
@@ -161,11 +281,17 @@ export function App() {
           if (!prev || prev.id !== evt.sessionId) return prev;
           return {
             ...prev,
-            buildAttempts: prev.buildAttempts.map((a) =>
-              a.id === evt.attemptId
-                ? { ...a, activities: [...(a.activities ?? []).slice(-49), evt.item] }
-                : a
-            ),
+            buildAttempts: prev.buildAttempts.map((a) => {
+              if (a.id !== evt.attemptId) return a;
+              const list = a.activities ?? [];
+              const nextList =
+                evt.item.kind === 'thinking' &&
+                list.length > 0 &&
+                list[list.length - 1].kind === 'thinking'
+                  ? [...list.slice(0, -1), evt.item]
+                  : [...list.slice(-49), evt.item];
+              return { ...a, activities: nextList };
+            }),
           };
         });
       } else if (evt.type === 'status') {
@@ -176,11 +302,11 @@ export function App() {
     });
 
     return unsubscribe;
-  }, [activeSession?.id, activeSession?.projectPath, showToast]);
+  }, [activeSession?.id, activeSession?.projectPath, isAuthenticated, showToast]);
 
   const [pickingFolder, setPickingFolder] = useState(false);
 
-  const handlePickFolder = async () => {
+  const handleNativeWindowsPicker = async () => {
     if (pickingFolder) return;
     setPickingFolder(true);
     showToast('Windows 폴더 선택 창을 여는 중입니다...');
@@ -196,9 +322,13 @@ export function App() {
     }
   };
 
+  const handleOpenFolderChooser = () => {
+    setShowFolderBrowser(true);
+  };
+
   const handleCreateSession = async () => {
     if (!project) return;
-    const title = prompt('새 세션 제목을 입력하세요 (예: 전투 시스템 기획)', '새 토론 세션');
+    const title = prompt('새 세션 제목을 입력하세요 (예: 기능 구현 핸드오프)', '새 핸드오프 세션');
     if (!title?.trim()) return;
     try {
       const readyIds = agents.filter((a) => a.enabled && a.installed).map((a) => a.id);
@@ -214,6 +344,7 @@ export function App() {
         title: title.trim(),
         agentA,
         agentB,
+        mode: 'relay',
       });
       setSessions(res.sessions);
       setActiveSession(res.session);
@@ -281,8 +412,10 @@ export function App() {
     );
   };
 
-  const handleChangeMode = (mode: SessionMode) => {
-    void patchActiveSession({ mode });
+  const handleSelectCouncilMode = (mode: SessionMode) => {
+    if (activeSession && activeSession.mode !== mode) {
+      void patchActiveSession({ mode });
+    }
   };
 
   const handleRunTask = (task: TaskItem) => {
@@ -294,40 +427,77 @@ export function App() {
     );
   };
 
+  if (authLoading) {
+    return (
+      <div
+        style={{
+          height: '100vh',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          color: 'var(--text-muted)',
+        }}
+      >
+        AICouncil 서버에 연결하는 중...
+      </div>
+    );
+  }
+
+  if (remoteInfo && remoteInfo.requiresAuth && !remoteInfo.authenticated) {
+    return (
+      <RemoteLoginGate
+        info={remoteInfo}
+        onAuthenticated={(nextInfo) => setRemoteInfo(nextInfo)}
+      />
+    );
+  }
+
+  const isLocalWindows =
+    remoteInfo?.platform === 'win32' &&
+    (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
+
   return (
     <div className="app-shell">
       <Header
         project={project}
         recentProjects={config?.recentProjects ?? []}
-        mode={activeSession?.mode ?? 'debate'}
+        mode={activeSession?.mode ?? 'relay'}
         automationMode={activeSession?.automationMode ?? 'semi-auto'}
         agents={agents}
         hasSession={Boolean(activeSession)}
-        onPickFolder={handlePickFolder}
+        remoteInfo={remoteInfo}
+        consoleOpen={showHostConsole}
+        onSelectCouncilMode={handleSelectCouncilMode}
+        onPickFolder={handleOpenFolderChooser}
         onOpenProject={openProjectByPath}
-        onChangeMode={handleChangeMode}
         onToggleAutomation={handleToggleAutomation}
+        onToggleConsole={() => setShowHostConsole((v) => !v)}
+        onOpenRemoteAccess={() => setShowRemoteModal(true)}
         onOpenSettings={() => setShowSettings(true)}
       />
 
       {!project ? (
         <div className="workspace-body" style={{ padding: 24 }}>
           <div className="empty-hero">
-            <h2 style={{ marginTop: 0 }}>작업할 로컬 프로젝트 폴더를 열어주세요</h2>
+            <h2 style={{ marginTop: 0 }}>작업할 프로젝트 폴더를 열어주세요</h2>
             <p style={{ color: '#8b98ab', marginBottom: 18 }}>
               Git 저장소(코드 프로젝트)와 비-Git 로컬 폴더(기획서·문서 모음) 모두 자동으로 감지합니다.
-              토론과 검수 기록은 해당 폴더 안의 <code>.ai-council/</code>에 마크다운으로 깔끔하게 보관됩니다.
+              핸드오프·토론·검수 기록은 해당 폴더 안의 <code>.ai-council/</code>에 마크다운으로 깔끔하게 보관됩니다.
             </p>
-            <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginBottom: 14 }}>
-              <button className="btn-primary" onClick={handlePickFolder}>
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginBottom: 14, flexWrap: 'wrap' }}>
+              <button className="btn-primary" onClick={handleOpenFolderChooser}>
                 <FolderOpen size={15} />
-                Windows 폴더 선택기 열기
+                폴더 찾아보기
+              </button>
+              <button onClick={() => setShowHostConsole(true)}>
+                <Terminal size={15} />
+                {remoteInfo?.platform === 'win32' ? 'PowerShell / CMD 열기' : '쉘 콘솔 열기'}
               </button>
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
               <input
                 type="text"
-                placeholder="또는 경로 직접 입력 (예: C:\Project\MyGame)"
+                placeholder="또는 경로 직접 입력 (예: C:\Project\MyGame 또는 /home/user/app)"
                 value={pathInput}
                 onChange={(e) => setPathInput(e.target.value)}
                 onKeyDown={(e) => {
@@ -368,19 +538,75 @@ export function App() {
               <div className="empty-hero">
                 <h2 style={{ marginTop: 0 }}>{project.name}</h2>
                 <p style={{ color: '#8b98ab' }}>
-                  새 토론 세션을 만들어 <strong>Claude Code CLI</strong>와 <strong>AGY CLI</strong>의
-                  역할 분리 기획·검토를 바로 시작해 보세요.
+                  새 세션을 만들어 <strong>Claude · AGY · Codex</strong>를 원하는 순서와 인원으로
+                  조합해 핸드오프 &amp; 코드 인수인계를 바로 시작해 보세요.
                 </p>
                 <button className="btn-primary" onClick={handleCreateSession}>
                   <Plus size={15} />첫 세션 만들기
                 </button>
               </div>
             </div>
+          ) : activeSession.mode === 'relay' ? (
+            <RelayView
+              session={activeSession}
+              agents={agents}
+              modelsMap={modelsMap}
+              tree={tree}
+              slashCommands={slashCommands}
+              statusMessage={statusMessage}
+              onPatchSession={(p) => void patchActiveSession(p)}
+              onRunRelay={(opts) =>
+                void api
+                  .runRelay(activeSession.id, {
+                    projectPath: activeSession.projectPath,
+                    ...opts,
+                  })
+                  .catch((err) => showToast(err instanceof Error ? err.message : String(err)))
+              }
+              onAddNote={(message) =>
+                void api
+                  .addRelayNote(activeSession.id, {
+                    projectPath: activeSession.projectPath,
+                    message,
+                  })
+                  .then((r) => setActiveSession(r.session))
+                  .catch((err) => showToast(err instanceof Error ? err.message : String(err)))
+              }
+              onRetryTurn={(turnId, ultraBoost) =>
+                void api
+                  .retryRelayTurn(activeSession.id, {
+                    projectPath: activeSession.projectPath,
+                    turnId,
+                    ultraBoost,
+                  })
+                  .catch((err) => showToast(err instanceof Error ? err.message : String(err)))
+              }
+              onRollbackTurn={(turnId) =>
+                void api
+                  .rollbackRelayTurn(activeSession.id, {
+                    projectPath: activeSession.projectPath,
+                    turnId,
+                  })
+                  .then((r) => {
+                    setActiveSession(r.session);
+                    void api.refreshTree(project.rootPath).then((tr) => setTree(tr.tree));
+                    showToast('이 턴 실행 전 스냅샷 상태로 복원되었습니다.');
+                  })
+                  .catch((err) => showToast(err instanceof Error ? err.message : String(err)))
+              }
+              onAbort={() => void api.abortSession(activeSession.id)}
+              onRefreshTree={() =>
+                void api.refreshTree(project.rootPath).then((r) => setTree(r.tree))
+              }
+              onRunInShell={runCommandInWebConsole}
+              onOpenSettings={() => setShowSettings(true)}
+            />
           ) : activeSession.mode === 'debate' ? (
             <DebateView
               session={activeSession}
               agents={agents}
               rolePresets={config?.rolePresets ?? []}
+              slashCommands={slashCommands}
               statusMessage={statusMessage}
               onPatchSession={(p) => void patchActiveSession(p)}
               onRunDebate={(steering, ultraBoost) =>
@@ -402,6 +628,15 @@ export function App() {
                   })
                   .catch((err) => showToast(err instanceof Error ? err.message : String(err)))
               }
+              onRetryTurn={(turnId, ultraBoost) =>
+                void api
+                  .retryDebateTurn(activeSession.id, {
+                    projectPath: activeSession.projectPath,
+                    turnId,
+                    ultraBoost,
+                  })
+                  .catch((err) => showToast(err instanceof Error ? err.message : String(err)))
+              }
               onFinalize={() =>
                 void api
                   .finalizeDebate(activeSession.id, { projectPath: activeSession.projectPath })
@@ -409,11 +644,14 @@ export function App() {
               }
               onAbort={() => void api.abortSession(activeSession.id)}
               onOpenSpecEditor={() => setShowSpecEditor(true)}
+              onRunInShell={runCommandInWebConsole}
+              onOpenSettings={() => setShowSettings(true)}
             />
           ) : (
             <BuildView
               session={activeSession}
               agents={agents}
+              slashCommands={slashCommands}
               statusMessage={statusMessage}
               onPatchSession={(p) => void patchActiveSession(p)}
               onRunBuild={(taskId, ultraBoost) =>
@@ -449,7 +687,9 @@ export function App() {
               }
               onAbort={() => void api.abortSession(activeSession.id)}
               onOpenSpecEditor={() => setShowSpecEditor(true)}
-              onSwitchToDebate={() => handleChangeMode('debate')}
+              onSwitchToDebate={() => handleSelectCouncilMode('debate')}
+              onRunInShell={runCommandInWebConsole}
+              onOpenSettings={() => setShowSettings(true)}
             />
           )}
         </div>
@@ -486,12 +726,47 @@ export function App() {
             const res = await api.refreshHealth();
             setAgents(res.agents);
             setModelsMap(res.models);
-            showToast('로컬 CLI 및 모델 목록을 새로고침했습니다.');
+            void refreshSlashCommands(project?.rootPath);
+            showToast('로컬 CLI, 모델 및 스킬 목록을 새로고침했습니다.');
             return res.models;
           }}
           onClose={() => setShowSettings(false)}
         />
       )}
+
+      {showFolderBrowser && (
+        <FolderBrowserModal
+          initialPath={project?.rootPath}
+          title="프로젝트 폴더 선택"
+          allowNativePicker={isLocalWindows}
+          onUseNativePicker={() => void handleNativeWindowsPicker()}
+          onSelect={(selected) => {
+            setShowFolderBrowser(false);
+            void openProjectByPath(selected);
+          }}
+          onClose={() => setShowFolderBrowser(false)}
+        />
+      )}
+
+      {showRemoteModal && remoteInfo && (
+        <RemoteAccessModal
+          info={remoteInfo}
+          onUpdated={(next) => setRemoteInfo(next)}
+          onRunInConsole={(cmd) => runCommandInWebConsole(cmd)}
+          onShowToast={showToast}
+          onClose={() => setShowRemoteModal(false)}
+        />
+      )}
+
+      <HostConsoleDrawer
+        open={showHostConsole}
+        defaultCwd={project?.rootPath || ''}
+        remoteInfo={remoteInfo}
+        pendingRun={pendingConsoleRun}
+        onConsumePendingRun={() => setPendingConsoleRun(null)}
+        onShowToast={showToast}
+        onClose={() => setShowHostConsole(false)}
+      />
 
       {toast && (
         <div

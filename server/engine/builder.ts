@@ -231,7 +231,16 @@ export async function runBuildTaskLoop(params: {
           signal: ctrl.signal,
           onActivity: (item) => {
             const tagged = { ...item, text: `[Worker] ${item.text}` };
-            attempt.activities = [...(attempt.activities ?? []).slice(-49), tagged];
+            const list = attempt.activities ?? [];
+            if (
+              tagged.kind === 'thinking' &&
+              list.length > 0 &&
+              list[list.length - 1].kind === 'thinking'
+            ) {
+              attempt.activities = [...list.slice(0, -1), tagged];
+            } else {
+              attempt.activities = [...list.slice(-49), tagged];
+            }
             eventBus.emit(session.id, {
               type: 'build_activity',
               sessionId: session.id,
@@ -328,7 +337,16 @@ export async function runBuildTaskLoop(params: {
           signal: ctrl.signal,
           onActivity: (item) => {
             const tagged = { ...item, text: `[Reviewer] ${item.text}` };
-            attempt.activities = [...(attempt.activities ?? []).slice(-49), tagged];
+            const list = attempt.activities ?? [];
+            if (
+              tagged.kind === 'thinking' &&
+              list.length > 0 &&
+              list[list.length - 1].kind === 'thinking'
+            ) {
+              attempt.activities = [...list.slice(0, -1), tagged];
+            } else {
+              attempt.activities = [...list.slice(-49), tagged];
+            }
             eventBus.emit(session.id, {
               type: 'build_activity',
               sessionId: session.id,

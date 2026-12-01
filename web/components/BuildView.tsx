@@ -17,15 +17,20 @@ import type {
   AgentHealth,
   AgentId,
   BuildAttempt,
+  HostShellKind,
   SessionState,
+  SlashCommandDef,
 } from '../../shared/types';
+import { resolveSlashInput } from '../utils/slashCommands';
 import { MarkdownView } from './MarkdownView';
 import { DiffViewer } from './DiffViewer';
 import { ActivityFeed, ElapsedTimer } from './ActivityFeed';
+import { SlashCommandInput } from './SlashCommandInput';
 
 interface BuildViewProps {
   session: SessionState;
   agents: AgentHealth[];
+  slashCommands: SlashCommandDef[];
   statusMessage: string;
   onPatchSession: (patch: Partial<SessionState>) => void;
   onRunBuild: (taskId?: string, ultraBoost?: boolean) => void;
@@ -38,6 +43,8 @@ interface BuildViewProps {
   onAbort: () => void;
   onOpenSpecEditor: () => void;
   onSwitchToDebate: () => void;
+  onRunInShell: (command: string, shell?: HostShellKind) => void;
+  onOpenSettings: () => void;
 }
 
 function AttemptCard({
@@ -253,6 +260,7 @@ function AttemptCard({
 export function BuildView({
   session,
   agents,
+  slashCommands,
   statusMessage,
   onPatchSession,
   onRunBuild,
@@ -261,6 +269,8 @@ export function BuildView({
   onAbort,
   onOpenSpecEditor,
   onSwitchToDebate,
+  onRunInShell,
+  onOpenSettings,
 }: BuildViewProps) {
   const [verifyDraft, setVerifyDraft] = useState(session.verifyCommand);
   const [customFixHint, setCustomFixHint] = useState('');
@@ -485,10 +495,38 @@ export function BuildView({
             ★ Human Gate 대기 중 — [{lastAttempt.taskId}] 다음 동작을 선택하세요:
           </div>
           <div className="steering-row">
-            <textarea
-              placeholder="수정 재실행 시 Worker에게 추가로 전달할 지시사항을 입력하세요 (비워두면 Reviewer 지적 사항을 그대로 전달합니다)"
+            <SlashCommandInput
+              multiline
+              mode="build"
+              commands={slashCommands}
+              placeholder="수정 지시 또는 /명령어 입력 (/fix, /boost, /refactor, /ps, /cmd ... · 비워두면 Reviewer 지적 그대로 전달)"
               value={customFixHint}
-              onChange={(e) => setCustomFixHint(e.target.value)}
+              onChange={setCustomFixHint}
+              onSubmit={() => {
+                const rawHint = customFixHint.trim();
+                let finalHint = rawHint;
+                let useUltra = ultraBoost;
+                if (rawHint.startsWith('/')) {
+                  const resolved = resolveSlashInput(rawHint, slashCommands, 'build');
+                  if (resolved.kind === 'shell') {
+                    setCustomFixHint('');
+                    onRunInShell(resolved.command, resolved.shell);
+                    return;
+                  }
+                  if (resolved.kind === 'action' && resolved.action === 'settings') {
+                    setCustomFixHint('');
+                    onOpenSettings();
+                    return;
+                  }
+                  if (resolved.kind === 'prompt') {
+                    finalHint = resolved.expandedText;
+                    useUltra = useUltra || Boolean(resolved.ultraBoost);
+                  }
+                }
+                setCustomFixHint('');
+                setUltraBoost(false);
+                onApproveGate('revise', finalHint || undefined, useUltra);
+              }}
             />
           </div>
           <div className="steering-actions">
@@ -506,11 +544,29 @@ export function BuildView({
               <button
                 className="btn-primary"
                 onClick={() => {
-                  const hint = customFixHint.trim();
-                  const useUltra = ultraBoost;
+                  const rawHint = customFixHint.trim();
+                  let finalHint = rawHint;
+                  let useUltra = ultraBoost;
+                  if (rawHint.startsWith('/')) {
+                    const resolved = resolveSlashInput(rawHint, slashCommands, 'build');
+                    if (resolved.kind === 'shell') {
+                      setCustomFixHint('');
+                      onRunInShell(resolved.command, resolved.shell);
+                      return;
+                    }
+                    if (resolved.kind === 'action' && resolved.action === 'settings') {
+                      setCustomFixHint('');
+                      onOpenSettings();
+                      return;
+                    }
+                    if (resolved.kind === 'prompt') {
+                      finalHint = resolved.expandedText;
+                      useUltra = useUltra || Boolean(resolved.ultraBoost);
+                    }
+                  }
                   setCustomFixHint('');
                   setUltraBoost(false);
-                  onApproveGate('revise', hint || undefined, useUltra);
+                  onApproveGate('revise', finalHint || undefined, useUltra);
                 }}
               >
                 {ultraBoost ? <Rocket size={14} /> : <Wrench size={14} />}

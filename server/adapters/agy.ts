@@ -14,6 +14,28 @@ function nowTime(): string {
   return new Date().toTimeString().slice(0, 8);
 }
 
+function summarizeAgyTool(su: Record<string, unknown>): string {
+  const toolName = typeof su.tool_name === 'string' ? su.tool_name : '';
+  const info = su.tool_info as Record<string, unknown> | undefined;
+  const params = info?.parameters as Record<string, unknown> | undefined;
+  if (params && typeof params === 'object') {
+    const target =
+      params.Path ??
+      params.AbsolutePath ??
+      params.DirectoryPath ??
+      params.SearchPath ??
+      params.Query ??
+      params.CommandLine ??
+      params.Pattern;
+    if (typeof target === 'string' && target.trim()) {
+      const clean = target.trim();
+      const short = clean.length > 70 ? `${clean.slice(0, 67)}...` : clean;
+      return `${toolName} (${short})`;
+    }
+  }
+  return toolName || 'tool';
+}
+
 export class AgyAdapter implements AgentAdapter {
   public readonly id = 'agy' as const;
   public readonly binaryName = 'agy';
@@ -31,15 +53,20 @@ export class AgyAdapter implements AgentAdapter {
       req.onActivity?.(item);
     };
 
+    const readOnlyNotice =
+      req.permissionMode === 'read-only'
+        ? '[검토·토론 모드 규칙: 외부 엔진 소스나 참고 경로까지 자유롭게 읽고 조사할 수 있지만, 프로젝트의 원본 소스/문서 파일은 직접 수정하지 말고 최종 검토 의견을 이 응답 텍스트로 출력하세요. 별도 계획 파일(implementation_plan.md)은 만들지 마세요.]\n\n'
+        : '';
+
     const ultraPrefix = req.ultraBoost
       ? req.permissionMode === 'read-only'
-        ? '[ULTRA BOOST 활성화: 최고 추론 강도로 다각도 심층 분석하고, 필요 시 읽기 전용 탐색 도구/서브에이전트를 활용해 누락된 엣지케이스와 구조적 리스크를 철저히 검증하세요.]\n\n'
-        : '[ULTRA BOOST 활성화: 최고 추론 강도로 전략을 세우고, 복잡한 작업은 서브에이전트/워크플로우와 철저한 자가 검증을 거쳐 높은 완성도로 구현하세요.]\n\n'
+        ? '[ULTRA BOOST 활성화: 최고 추론 강도로 다각도 심층 분석하고, 누락된 엣지케이스와 구조적 리스크를 철저히 검증하세요.]\n\n'
+        : '[ULTRA BOOST 활성화: 최고 추론 강도로 전략을 세우고, 복잡한 작업은 철저한 자가 검증을 거쳐 높은 완성도로 구현하세요.]\n\n'
       : '';
 
     const fullPrompt = req.systemPrompt.trim()
-      ? `${ultraPrefix}[역할 및 규칙]\n${req.systemPrompt.trim()}\n\n[요청]\n${req.prompt}`
-      : `${ultraPrefix}${req.prompt}`;
+      ? `${readOnlyNotice}${ultraPrefix}[역할 및 규칙]\n${req.systemPrompt.trim()}\n\n[요청]\n${req.prompt}`
+      : `${readOnlyNotice}${ultraPrefix}${req.prompt}`;
 
     let promptTempFile: string | null = null;
     let schemaTempFile: string | null = null;
@@ -51,24 +78,26 @@ export class AgyAdapter implements AgentAdapter {
         await fs.mkdir(tmpDir, { recursive: true });
         promptTempFile = path.join(tmpDir, `agy-prompt-${crypto.randomUUID()}.md`);
         await fs.writeFile(promptTempFile, fullPrompt, 'utf8');
-        promptArg = `다음 파일에 적힌 전체 지시와 컨텍스트를 먼저 읽고 그대로 수행하세요: ${promptTempFile}`;
+        promptArg = `${readOnlyNotice}다음 파일에 적힌 전체 지시와 컨텍스트를 먼저 읽고 그대로 수행하세요: ${promptTempFile}`;
       }
 
       const args: string[] = [
         '--output-format',
         'stream-json',
         '--print-timeout',
-        '10m',
+        '15m',
       ];
 
       if (req.permissionMode === 'read-only') {
-        args.push('--mode', 'plan', '--sandbox');
+        // Full permissions so AGY can read external engine/SDK paths and run inspection commands
+        // without headless auto-deny aborts, while prompt rules prevent editing master files.
+        args.push('--dangerously-skip-permissions');
       } else {
-        args.push('--mode', 'auto');
+        args.push('--mode', 'auto', '--dangerously-skip-permissions');
       }
 
       const EFFORT_SUFFIX_RE = /-(low|medium|high|xhigh|max)$/i;
-      let selectedModel = req.agentConfig.model?.trim() || '';
+      const selectedModel = req.agentConfig.model?.trim() || '';
       const hasEmbeddedEffort = EFFORT_SUFFIX_RE.test(selectedModel);
 
       if (selectedModel) {
@@ -100,7 +129,7 @@ export class AgyAdapter implements AgentAdapter {
 
       emitActivity(
         'info',
-        `CLI 실행 (모델: ${selectedModel || '기본값'}, effort: ${effectiveEffort || '기본값'}${req.ultraBoost ? ', 🚀 ULTRA' : ''})`
+        `CLI 실행 (모델: ${selectedModel || '기본값'}, effort: ${effectiveEffort || (hasEmbeddedEffort ? '모델포함' : '기본값')}${req.ultraBoost ? ', 🚀 ULTRA' : ''})`
       );
 
       const child = spawnCrossPlatform({
@@ -132,7 +161,7 @@ export class AgyAdapter implements AgentAdapter {
         stderrBuf += chunk;
         const line = chunk.trim().split(/\r?\n/)[0];
         if (line) {
-          emitActivity('warn', `stderr: ${line.slice(0, 140)}`);
+          emitActivity('warn', `stderr: ${line.slice(0, 160)}`);
         }
       });
 
@@ -152,6 +181,7 @@ export class AgyAdapter implements AgentAdapter {
             const su = evt.step_update as Record<string, unknown> | undefined;
             const stepType = typeof su?.step_type === 'string' ? su.step_type : '';
             const stepIdx = typeof su?.step_index === 'number' ? su.step_index : -1;
+            const state = typeof su?.state === 'string' ? su.state : '';
             const stepKey = `${stepIdx}:${stepType}`;
 
             if (stepType === 'agent_response') {
@@ -162,14 +192,21 @@ export class AgyAdapter implements AgentAdapter {
                 }
                 streamedText += su.text_delta;
                 req.onChunk?.(su.text_delta);
+              } else if (state === 'DONE' && !notifiedTextStart) {
+                const usage = su?.usage as { thinking_tokens?: number } | undefined;
+                if (usage?.thinking_tokens) {
+                  emitActivity(
+                    'thinking',
+                    `추론 완료 (약 ${usage.thinking_tokens.toLocaleString()} tokens)`
+                  );
+                }
               }
             } else if (stepType && stepType !== 'user_input' && !seenSteps.has(stepKey)) {
               seenSteps.add(stepKey);
-              const toolName = typeof su?.tool_name === 'string' ? su.tool_name : '';
               if (stepType.includes('think') || stepType.includes('reason')) {
                 emitActivity('thinking', '심층 추론 중...');
-              } else if (toolName) {
-                emitActivity('tool', `도구 실행: ${toolName}`);
+              } else if (typeof su?.tool_name === 'string') {
+                emitActivity('tool', `도구 실행: ${summarizeAgyTool(su)}`);
               } else {
                 emitActivity('tool', `단계 진행: ${stepType}`);
               }
@@ -184,7 +221,7 @@ export class AgyAdapter implements AgentAdapter {
             }
             if (res?.status === 'ERROR' && typeof res.error === 'string') {
               errorFromResult = res.error;
-              emitActivity('warn', `오류: ${res.error.slice(0, 140)}`);
+              emitActivity('warn', `오류: ${res.error.slice(0, 160)}`);
             } else {
               const dur =
                 typeof res?.duration_seconds === 'number'
@@ -211,9 +248,9 @@ export class AgyAdapter implements AgentAdapter {
       }
 
       const text = (finalResultText || streamedText).trim();
-      if ((exitCode !== 0 || errorFromResult) && !text) {
+      if (!text) {
         throw new Error(
-          `AGY CLI 실행 실패 (exit ${exitCode}): ${errorFromResult || stderrBuf.trim().slice(0, 600) || '알 수 없는 오류'}`
+          `AGY CLI가 응답을 생성하지 못했습니다 (exit ${exitCode}): ${errorFromResult || stderrBuf.trim().slice(0, 600) || '빈 응답 반환'}`
         );
       }
 

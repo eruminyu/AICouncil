@@ -2,17 +2,21 @@ import {
   FolderOpen,
   GitBranch,
   FolderClosed,
+  Globe,
   MessageSquare,
   Hammer,
+  Repeat,
   Shield,
   Zap,
   Settings,
   Scale,
+  Terminal,
 } from 'lucide-react';
 import type {
   AgentHealth,
   AutomationMode,
   ProjectInfo,
+  RemoteAccessInfo,
   SessionMode,
 } from '../../shared/types';
 
@@ -23,10 +27,14 @@ interface HeaderProps {
   automationMode: AutomationMode;
   agents: AgentHealth[];
   hasSession: boolean;
+  remoteInfo: RemoteAccessInfo | null;
+  consoleOpen: boolean;
+  onSelectCouncilMode: (mode: SessionMode) => void;
   onPickFolder: () => void;
   onOpenProject: (path: string) => void;
-  onChangeMode: (mode: SessionMode) => void;
   onToggleAutomation: () => void;
+  onToggleConsole: () => void;
+  onOpenRemoteAccess: () => void;
   onOpenSettings: () => void;
 }
 
@@ -37,13 +45,26 @@ export function Header({
   automationMode,
   agents,
   hasSession,
+  remoteInfo,
+  consoleOpen,
+  onSelectCouncilMode,
   onPickFolder,
   onOpenProject,
-  onChangeMode,
   onToggleAutomation,
+  onToggleConsole,
+  onOpenRemoteAccess,
   onOpenSettings,
 }: HeaderProps) {
   const isSemiAuto = automationMode === 'semi-auto';
+  const isWin = remoteInfo?.platform === 'win32';
+  const osTag =
+    remoteInfo?.platform === 'win32'
+      ? 'Win'
+      : remoteInfo?.platform === 'linux'
+        ? 'Linux'
+        : remoteInfo?.platform === 'darwin'
+          ? 'macOS'
+          : '';
 
   return (
     <header className="top-header">
@@ -53,7 +74,7 @@ export function Header({
           <span>AICouncil</span>
         </div>
 
-        <button onClick={onPickFolder} title="Windows 폴더 탐색기로 프로젝트 열기">
+        <button onClick={onPickFolder} title="프로젝트 폴더 찾아보기 (Windows / Linux / 원격 호환)">
           <FolderOpen size={15} />
           <span>폴더 선택</span>
         </button>
@@ -64,7 +85,7 @@ export function Header({
             onChange={(e) => {
               if (e.target.value) onOpenProject(e.target.value);
             }}
-            style={{ maxWidth: 220, padding: '5px 8px', fontSize: 12.5 }}
+            style={{ maxWidth: 200, padding: '5px 8px', fontSize: 12.5 }}
             title="최근 프로젝트 폴더"
           >
             <option value="" disabled>
@@ -83,7 +104,7 @@ export function Header({
             className={`badge ${project.isGitRepo ? 'badge-git' : 'badge-local'}`}
             title={
               project.isGitRepo
-                ? 'Git 저장소 감지됨 (증분 스냅샷 + Git 상태 지원)'
+                ? 'Git 저장소 감지됨 (증분 스냅샷 Diff & 롤백 지원)'
                 : '비-Git 로컬 문서 폴더 (자동 스냅샷 Diff & 롤백 지원)'
             }
           >
@@ -103,45 +124,53 @@ export function Header({
       </div>
 
       <div className="header-center">
-        {hasSession && (
-          <>
-            <div className="mode-tabs">
-              <button
-                className={`mode-tab ${mode === 'debate' ? 'active' : ''}`}
-                onClick={() => onChangeMode('debate')}
-              >
-                <MessageSquare size={14} />
-                기획 · 토론
-              </button>
-              <button
-                className={`mode-tab ${mode === 'build' ? 'active' : ''}`}
-                onClick={() => onChangeMode('build')}
-              >
-                <Hammer size={14} />
-                제작 · 검수
-              </button>
-            </div>
+        <div className="mode-tabs">
+          <button
+            className={`mode-tab ${mode === 'relay' ? 'active' : ''}`}
+            onClick={() => onSelectCouncilMode('relay')}
+            title="자유 커스텀 파이프라인 기반 멀티 AI 핸드오프 & 코드 인수인계 스튜디오"
+          >
+            <Repeat size={14} />
+            핸드오프 · 릴레이
+          </button>
 
-            <div
-              className={`auto-switch ${automationMode}`}
-              onClick={onToggleAutomation}
-              role="switch"
-              aria-checked={isSemiAuto}
-              title={
-                isSemiAuto
-                  ? '반자동 모드(ON): 토론 2라운드 자동 진행 / 검수 경미한 지적 최대 2회 자동 수정 후 보고 (클릭하여 안전 모드로 전환)'
-                  : '안전 모드(OFF): 토론 1라운드마다, 태스크 검수마다 멈추고 사용자 승인 대기 (클릭하여 반자동 모드로 전환)'
-              }
-            >
-              <span className="switch-label">
-                {isSemiAuto ? <Zap size={13} color="#58a6ff" /> : <Shield size={13} color="#3fb950" />}
-                {isSemiAuto ? '반자동 ON' : '안전 모드'}
-              </span>
-              <div className="switch-track">
-                <div className="switch-thumb" />
-              </div>
+          <button
+            className={`mode-tab ${mode === 'debate' ? 'active' : ''}`}
+            onClick={() => onSelectCouncilMode('debate')}
+          >
+            <MessageSquare size={14} />
+            기획 · 토론
+          </button>
+
+          <button
+            className={`mode-tab ${mode === 'build' ? 'active' : ''}`}
+            onClick={() => onSelectCouncilMode('build')}
+          >
+            <Hammer size={14} />
+            제작 · 검수
+          </button>
+        </div>
+
+        {hasSession && mode !== 'relay' && (
+          <div
+            className={`auto-switch ${automationMode}`}
+            onClick={onToggleAutomation}
+            role="switch"
+            aria-checked={isSemiAuto}
+            title={
+              isSemiAuto
+                ? '반자동 모드(ON): 토론 2라운드 자동 진행 / 검수 경미한 지적 최대 2회 자동 수정 후 보고 (클릭하여 안전 모드로 전환)'
+                : '안전 모드(OFF): 토론 1라운드마다, 태스크 검수마다 멈추고 사용자 승인 대기 (클릭하여 반자동 모드로 전환)'
+            }
+          >
+            <span className="switch-label">
+              {isSemiAuto ? <Zap size={13} color="#58a6ff" /> : <Shield size={13} color="#3fb950" />}
+              {isSemiAuto ? '반자동 ON' : '안전 모드'}
+            </span>
+            <div className="switch-track">
+              <div className="switch-thumb" />
             </div>
-          </>
+          </div>
         )}
       </div>
 
@@ -160,15 +189,45 @@ export function Header({
             >
               <span className={`dot ${a.installed ? 'ok' : 'warn'}`} />
               <span>{a.id.toUpperCase()}</span>
-              {a.model && (
-                <span style={{ color: '#8b98ab', fontSize: 11, maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {a.model}
-                </span>
-              )}
             </span>
           ))}
 
-        <button onClick={onOpenSettings} title="에이전트(Codex 토글), 모델, 역할 프리셋 설정">
+        <button
+          className={consoleOpen ? 'btn-primary' : undefined}
+          onClick={onToggleConsole}
+          title={
+            isWin
+              ? '현재 화면 하단에서 PowerShell / CMD 콘솔 열기·닫기 (단축키: Ctrl+`)'
+              : '현재 화면 하단에서 bash / sh 콘솔 열기·닫기 (단축키: Ctrl+`)'
+          }
+        >
+          <Terminal size={14} />
+          <span>{isWin ? 'PowerShell / CMD' : '쉘 콘솔'}</span>
+        </button>
+
+        <button
+          onClick={onOpenRemoteAccess}
+          title={
+            remoteInfo?.tailscaleBound
+              ? `Tailscale 원격 활성 (${remoteInfo.tailscale.selfDnsName || remoteInfo.tailscaleBindIp}:${remoteInfo.port}) — 클릭하여 주소·토큰·기기 목록 보기`
+              : 'Tailscale 원격 접속 설정 및 기기 목록 보기'
+          }
+        >
+          <span
+            className={`dot ${remoteInfo?.tailscaleBound ? 'ok' : ''}`}
+            style={remoteInfo?.tailscaleBound ? undefined : { background: '#627084' }}
+          />
+          <Globe size={14} />
+          <span>
+            {remoteInfo?.remoteMode === 'tailscale'
+              ? `Tailscale${osTag ? ` (${osTag})` : ''}`
+              : osTag
+                ? `원격 (${osTag})`
+                : '원격 접속'}
+          </span>
+        </button>
+
+        <button onClick={onOpenSettings} title="에이전트, 모델, 역할 프리셋 설정">
           <Settings size={15} />
           <span>설정</span>
         </button>

@@ -2,7 +2,42 @@ export type AgentId = 'claude' | 'agy' | 'codex';
 
 export type AutomationMode = 'semi-auto' | 'safe';
 
-export type SessionMode = 'debate' | 'build';
+export type SessionMode = 'relay' | 'debate' | 'build';
+
+export type RelayPermissionMode = 'write' | 'read-only';
+
+export interface RelaySlot {
+  id: string;
+  agentId: AgentId;
+  name: string;
+  rolePrompt: string;
+  permissionMode: RelayPermissionMode;
+  enabled: boolean;
+  modelOverride?: string;
+  effortOverride?: string;
+}
+
+export interface RelayTurn {
+  id: string;
+  turnNumber: number;
+  kind: 'agent' | 'user';
+  slotId?: string;
+  slotName: string;
+  agentId?: AgentId;
+  permissionMode?: RelayPermissionMode;
+  content: string;
+  handoffSummary?: string;
+  nextSlotName?: string;
+  status: 'streaming' | 'done' | 'error' | 'aborted';
+  ultraBoost?: boolean;
+  activities?: ActivityItem[];
+  diffFiles?: DiffFileSummary[];
+  diffText?: string;
+  snapshotId?: string;
+  durationMs?: number;
+  error?: string;
+  createdAt: string;
+}
 
 export interface AgentConfig {
   id: AgentId;
@@ -45,12 +80,19 @@ export interface RolePreset {
   reviewerPrompt: string;
 }
 
+export interface RemoteAccessConfig {
+  enabled: boolean;
+  host: string;
+  token: string;
+}
+
 export interface AppConfig {
   agents: Record<AgentId, AgentConfig>;
   rolePresets: RolePreset[];
   recentProjects: string[];
   defaultDebateRounds: number;
   maxAutoRetries: number;
+  remoteAccess?: RemoteAccessConfig;
 }
 
 export interface FileNode {
@@ -169,6 +211,11 @@ export interface SessionState {
   tasks: TaskItem[];
   buildAttempts: BuildAttempt[];
   activeTaskId?: string;
+  // Flexible Multi-Agent Handoff Relay state
+  relaySlots?: RelaySlot[];
+  relayNextIndex?: number;
+  relayTurns?: RelayTurn[];
+  handoffMarkdown?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -180,6 +227,7 @@ export interface SessionSummary {
   runStatus: SessionState['runStatus'];
   updatedAt: string;
   turnCount: number;
+  relayTurnCount?: number;
   tasksDone: number;
   tasksTotal: number;
 }
@@ -191,9 +239,90 @@ export type SSEEvent =
   | { type: 'turn_delta'; sessionId: string; turnId: string; chunk: string }
   | { type: 'turn_activity'; sessionId: string; turnId: string; item: ActivityItem }
   | { type: 'turn_completed'; sessionId: string; turn: DebateTurn }
+  | { type: 'relay_turn_started'; sessionId: string; turn: RelayTurn }
+  | { type: 'relay_turn_delta'; sessionId: string; turnId: string; chunk: string }
+  | { type: 'relay_turn_activity'; sessionId: string; turnId: string; item: ActivityItem }
+  | { type: 'relay_turn_completed'; sessionId: string; turn: RelayTurn }
   | { type: 'build_attempt_updated'; sessionId: string; attempt: BuildAttempt }
   | { type: 'build_worker_delta'; sessionId: string; attemptId: string; chunk: string }
   | { type: 'build_reviewer_delta'; sessionId: string; attemptId: string; chunk: string }
   | { type: 'build_activity'; sessionId: string; attemptId: string; item: ActivityItem }
   | { type: 'status'; sessionId: string; message: string }
   | { type: 'error'; sessionId: string; message: string };
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Remote Access, Host Shell Console & Slash Command Types
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type HostShellKind = 'powershell' | 'cmd' | 'bash' | 'sh';
+
+export interface SlashCommandDef {
+  command: string; // e.g. '/plan', '/boost', '/ps', '/my-skill'
+  label: string;
+  description: string;
+  category: 'workflow' | 'action' | 'shell' | 'skill';
+  source?: string; // e.g. 'builtin', 'project:.claude', 'global:agy'
+  argHint?: string; // e.g. '[추가 지시]', '<명령어>'
+  modes?: SessionMode[]; // omit = all modes
+  ultraBoost?: boolean;
+  promptTemplate?: string; // prepended / injected directive when sent to agent
+}
+
+export interface TailscalePeer {
+  id: string;
+  hostName: string;
+  shortName: string;
+  dnsName: string;
+  ip: string;
+  os: string;
+  online: boolean;
+}
+
+export interface TailscaleStatus {
+  installed: boolean;
+  running: boolean;
+  backendState: string;
+  binaryPath: string | null;
+  selfHostName: string;
+  selfDnsName: string;
+  selfIp: string | null;
+  selfIps: string[];
+  selfOs: string;
+  peers: TailscalePeer[];
+  error?: string;
+}
+
+export interface RemoteAccessInfo {
+  host: string;
+  port: number;
+  platform: string;
+  hostname: string;
+  username: string;
+  remoteMode: 'local-only' | 'tailscale' | 'all-interfaces';
+  remoteEnabled: boolean;
+  tailscaleBound: boolean;
+  tailscaleBindIp: string | null;
+  requiresAuth: boolean;
+  authenticated: boolean;
+  token?: string;
+  tailscaleUrls: string[];
+  lanUrls: string[];
+  sshTunnelCommand: string;
+  tailscaleServeCommand: string;
+  tailscale: TailscaleStatus;
+}
+
+export interface DirEntry {
+  name: string;
+  path: string;
+  isGitRepo: boolean;
+}
+
+export interface BrowseDirResult {
+  platform: string;
+  currentPath: string;
+  parentPath: string | null;
+  homePath: string;
+  entries: DirEntry[];
+  isRoot?: boolean;
+}

@@ -81,7 +81,16 @@ async function executeDebateTurn(params: {
       ultraBoost,
       signal,
       onActivity: (item) => {
-        turn.activities = [...(turn.activities ?? []).slice(-39), item];
+        const list = turn.activities ?? [];
+        if (
+          item.kind === 'thinking' &&
+          list.length > 0 &&
+          list[list.length - 1].kind === 'thinking'
+        ) {
+          turn.activities = [...list.slice(0, -1), item];
+        } else {
+          turn.activities = [...list.slice(-39), item];
+        }
         eventBus.emit(session.id, {
           type: 'turn_activity',
           sessionId: session.id,
@@ -305,6 +314,145 @@ export async function runThirdOpinionTurn(params: {
     const message = err instanceof Error ? err.message : String(err);
     session.runStatus = ctrl.signal.aborted ? 'paused_gate' : 'error';
     session.gateMessage = ctrl.signal.aborted ? '추가 검토가 중단되었습니다.' : message;
+    await persistLiveSession(session);
+    eventBus.emit(session.id, { type: 'error', sessionId: session.id, message });
+    eventBus.emit(session.id, { type: 'session_updated', session });
+    throw err;
+  } finally {
+    eventBus.endRun(sessionId);
+  }
+}
+
+export async function retryDebateTurn(params: {
+  projectPath: string;
+  sessionId: string;
+  turnId: string;
+  ultraBoost?: boolean;
+}): Promise<SessionState> {
+  const { projectPath, sessionId, turnId, ultraBoost } = params;
+  const session = await getLiveSession(projectPath, sessionId);
+  const targetIdx = session.turns.findIndex((t) => t.id === turnId);
+  if (targetIdx === -1) {
+    throw new Error('재시도할 토론 턴을 찾을 수 없습니다.');
+  }
+
+  const target = session.turns[targetIdx];
+  if (target.slot !== 'A' && target.slot !== 'B' && target.slot !== 'C') {
+    throw new Error('AI 응답 턴(A/B/C)만 재시도할 수 있습니다.');
+  }
+
+  const ctrl = eventBus.startRun(sessionId);
+  const config = await loadConfig();
+  const preset = resolvePreset(config.rolePresets, session.rolePresetId);
+  const agentId: AgentId =
+    target.slot === 'A'
+      ? session.agentA
+      : target.slot === 'B'
+        ? session.agentB
+        : target.agentId ?? 'codex';
+
+  try {
+    assertAgentEnabled(config, agentId);
+    session.runStatus = 'running';
+    session.gateMessage = undefined;
+
+    const useUltra = ultraBoost ?? Boolean(target.ultraBoost);
+    // Reset only this target turn in-place; keep all prior turns intact!
+    target.agentId = agentId;
+    target.content = '';
+    target.error = undefined;
+    target.durationMs = undefined;
+    target.status = 'streaming';
+    target.ultraBoost = useUltra || undefined;
+    target.activities = [];
+    target.createdAt = new Date().toISOString();
+
+    await persistLiveSession(session);
+    eventBus.emit(session.id, { type: 'session_updated', session });
+
+    const pinned = await readPinnedFiles(session.projectPath, session.pinnedFiles);
+    const priorSessionView: SessionState = {
+      ...session,
+      turns: session.turns.slice(0, targetIdx),
+    };
+
+    const { systemPrompt, prompt } = buildDebateTurnPrompt({
+      session: priorSessionView,
+      preset,
+      slot: target.slot,
+      round: target.round,
+      pinned,
+    });
+
+    eventBus.emit(session.id, {
+      type: 'status',
+      sessionId: session.id,
+      message: `Round ${target.round} · ${target.roleLabel}(${agentId}) 턴 재시도 중...`,
+    });
+
+    const adapter = getAdapter(agentId);
+    const result = await adapter.run({
+      cwd: session.projectPath,
+      systemPrompt,
+      prompt,
+      permissionMode: 'read-only',
+      agentConfig: config.agents[agentId],
+      ultraBoost: useUltra,
+      signal: ctrl.signal,
+      onActivity: (item) => {
+        const list = target.activities ?? [];
+        if (
+          item.kind === 'thinking' &&
+          list.length > 0 &&
+          list[list.length - 1].kind === 'thinking'
+        ) {
+          target.activities = [...list.slice(0, -1), item];
+        } else {
+          target.activities = [...list.slice(-39), item];
+        }
+        eventBus.emit(session.id, {
+          type: 'turn_activity',
+          sessionId: session.id,
+          turnId: target.id,
+          item,
+        });
+        eventBus.emit(session.id, {
+          type: 'status',
+          sessionId: session.id,
+          message: `Round ${target.round} · ${target.roleLabel}(${agentId}) — ${item.text}`,
+        });
+      },
+      onChunk: (chunk) => {
+        target.content += chunk;
+        eventBus.emit(session.id, {
+          type: 'turn_delta',
+          sessionId: session.id,
+          turnId: target.id,
+          chunk,
+        });
+      },
+    });
+
+    target.content = result.text || target.content;
+    target.durationMs = result.durationMs;
+    target.status = 'done';
+    eventBus.emit(session.id, { type: 'turn_completed', sessionId: session.id, turn: target });
+
+    session.runStatus = 'paused_gate';
+    session.gateMessage = `Round ${target.round} ${target.roleLabel}(${agentId}) 턴 재시도 완료!`;
+    await persistLiveSession(session);
+    eventBus.emit(session.id, { type: 'session_updated', session });
+    return session;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    target.error = message;
+    target.status = ctrl.signal.aborted ? 'aborted' : 'error';
+    if (!target.content) {
+      target.content = `⚠️ ${message}`;
+    }
+    eventBus.emit(session.id, { type: 'turn_completed', sessionId: session.id, turn: target });
+    session.runStatus = ctrl.signal.aborted ? 'paused_gate' : 'error';
+    session.gateMessage = ctrl.signal.aborted ? '재시도가 중단되었습니다.' : `오류 발생: ${message}`;
     await persistLiveSession(session);
     eventBus.emit(session.id, { type: 'error', sessionId: session.id, message });
     eventBus.emit(session.id, { type: 'session_updated', session });
