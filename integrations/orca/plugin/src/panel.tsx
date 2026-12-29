@@ -23,6 +23,7 @@ import {
   Stack,
   Text,
   Textarea,
+  update,
   type PanelContext
 } from 'orca'
 import type {
@@ -32,6 +33,7 @@ import type {
   CouncilListItem,
   CouncilUserDecision,
   Failure,
+  Place,
   Project,
   Result
 } from './protocol'
@@ -41,10 +43,19 @@ const POLL_MS = 3_000
 const FULL_CHECK_EVERY = 10
 // 시작 · 이어하기 · 중단은 확인까지 1분 넘게 걸릴 수 있다. 기본 30초면 성공한 일을 실패로 보여 준다.
 const ACTION_TIMEOUT = { timeoutMs: 120_000 }
+// 화면마다 고른 프로젝트를 기억한다. 끝없이 쌓이지 않게 오래된 것부터 버린다.
+const MAX_PICKS = 50
 
 type Screen = { name: 'list' } | { name: 'new' } | { name: 'detail'; sessionId: string }
 
 const project = atom<Project | null>(null)
+/** Orca가 알려 준 지금 화면. 프로젝트와 이어지지 않은 화면이면 여기서 고를 프로젝트를 보여 준다. */
+const place = atom<Place | null>(null)
+/** 화면의 이름표 → 그 화면에서 고른 프로젝트 폴더. 봇 대화로 돌아올 때마다 다시 묻지 않으려고 남겨 둔다. */
+const picks = atom<Record<string, string>>('picked-projects', {}, { persist: 'plugin' })
+/** 지금 프로젝트가 Orca를 따라간 것이 아니라 사용자가 고른 것인지. 고른 것일 때만 바꿀 수 있게 한다. */
+const picked = atom(false)
+const choosing = atom(false)
 const screen = atom<Screen>({ name: 'list' })
 const councils = atom<CouncilListItem[] | null>(null)
 const detail = atom<CouncilDetail | null>(null)
@@ -67,6 +78,9 @@ let stamps = ''
 let ticks = 0
 // 프로젝트나 화면이 바뀐 뒤 늦게 도착한 답이 새 화면을 덮지 않게 한다.
 let generation = 0
+// Orca의 화면을 빠르게 옮겨 다니면 먼저 물은 답이 나중에 올 수 있다. 가장 나중에 물은 답만 쓴다.
+let following = 0
+let reloadWanted = false
 
 const needsUser = (item: CouncilListItem) =>
   item.phase === 'awaiting_brief' || (item.phase === 'done' && item.userDecisions > 0)
@@ -154,6 +168,7 @@ async function go(next: Screen): Promise<void> {
   generation += 1
   stopWatching()
   set(screen, next)
+  set(choosing, false)
   set(detail, null)
   set(loadError, null)
   set(actionError, null)
@@ -163,23 +178,60 @@ async function go(next: Screen): Promise<void> {
   await load()
 }
 
+function showProject(next: Project | null, failure: Failure | null = null): void {
+  generation += 1
+  stopWatching()
+  set(project, next)
+  set(councils, null)
+  set(choosing, false)
+  set(loadError, failure)
+}
+
 /** Orca에서 보고 있는 프로젝트를 다시 확인한다. 같은 프로젝트면 보던 화면을 그대로 둔다. */
 async function followWorkspace(force = false): Promise<void> {
+  const turn = ++following
+  reloadWanted ||= force
   const answer = await plugin.request('project.current').catch(toFailure)
+  if (turn !== following) return
+  const reload = reloadWanted
+  reloadWanted = false
   if (!answer.ok) {
-    generation += 1
-    stopWatching()
-    set(project, null)
-    set(loadError, answer)
+    showProject(null, answer)
     return
   }
-  if (read(project)?.path !== answer.project.path) {
-    set(project, answer.project)
-    set(councils, null)
+  set(place, answer)
+  // 프로젝트와 이어지지 않은 화면(봇 대화 등)에서는 전에 이 화면에서 골라 둔 프로젝트를 쓴다.
+  const remembered = read(picks)[answer.key]
+  const next = answer.project ?? answer.choices.find((item) => item.path === remembered)
+  if (!next) {
+    showProject(null)
+    return
+  }
+  set(picked, !answer.project)
+  if (read(project)?.path !== next.path) {
+    showProject(next)
     await go({ name: 'list' })
-  } else if (force) {
+  } else if (reload) {
     await load()
   }
+}
+
+/** 이 화면에서 볼 프로젝트를 고른다. 같은 화면으로 돌아오면 다시 묻지 않도록 화면별로 기억한다. */
+async function pickProject(next: Project): Promise<void> {
+  const key = read(place)?.key
+  if (key === undefined) return
+  update(picks, (previous) => {
+    // 다시 고른 화면은 맨 뒤로 옮겨, 오래 안 쓴 화면부터 지워지게 한다.
+    const others = Object.entries(previous).filter(([name]) => name !== key)
+    return Object.fromEntries([...others.slice(1 - MAX_PICKS), [key, next.path]])
+  })
+  set(picked, true)
+  if (read(project)?.path === next.path) {
+    set(choosing, false)
+    return
+  }
+  showProject(next)
+  await go({ name: 'list' })
 }
 
 /** 버튼 하나의 일을 처리한다. 두 번 눌러 회의가 두 번 열리지 않도록 끝날 때까지 버튼을 잠근다. */
@@ -234,10 +286,46 @@ function startCouncil(): Promise<void> | undefined {
   )
 }
 
-function LoadFailure({ failure }: { failure: Failure }) {
-  if (failure.reason === 'no_workspace' || failure.reason === 'remote_workspace') {
-    return <EmptyState title="회의를 볼 프로젝트가 없습니다" description={failure.message} icon="folder" />
+function ProjectPicker({ where }: { where: Place }) {
+  const now = read(project)
+  const why = where.reason ?? '다른 프로젝트의 회의를 볼 수 있습니다.'
+  if (where.choices.length === 0) {
+    return (
+      <EmptyState
+        title="회의를 볼 프로젝트가 없습니다"
+        description={`${why} Orca 왼쪽 목록에 이 컴퓨터의 프로젝트를 먼저 열어 주세요.`}
+        icon="folder"
+      />
+    )
   }
+  return (
+    <Stack gap="sm">
+      <Heading level={2}>어느 프로젝트의 회의를 볼까요?</Heading>
+      <Text muted size="sm">
+        {why} 한 번 고르면 이 화면에서는 계속 그 프로젝트를 보여 줍니다.
+      </Text>
+      <List label="프로젝트 목록">
+        {where.choices.map((item) => (
+          <ListItem
+            key={item.path}
+            title={item.name}
+            description={item.path}
+            icon="folder"
+            current={item.path === now?.path}
+            onPress={() => pickProject(item)}
+          />
+        ))}
+      </List>
+      {now && (
+        <Button variant="ghost" onPress={() => set(choosing, false)}>
+          취소
+        </Button>
+      )}
+    </Stack>
+  )
+}
+
+function LoadFailure({ failure }: { failure: Failure }) {
   return (
     <Stack gap="sm">
       <Callout
@@ -704,18 +792,31 @@ export default function Panel() {
   const working = read(busy)
   const error = read(actionError)
   const message = read(notice)
+  const seen = read(place)
+  // 고를 프로젝트를 보여 줄 때: 사용자가 바꾸겠다고 했거나, 이 화면에서 아직 고른 적이 없을 때.
+  const picking = seen !== null && (read(choosing) || (!where && !failed))
   return (
     <Stack gap="md">
-      {where && (
+      {where && !picking && (
         <Row justify="between">
-          {now.name === 'list' ? (
-            <Text muted truncate>
-              {where.name}
-            </Text>
-          ) : (
+          {now.name !== 'list' ? (
             <Button size="sm" variant="ghost" onPress={() => go({ name: 'list' })}>
               ← 회의 목록
             </Button>
+          ) : read(picked) ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon="folder"
+              tooltip="다른 프로젝트 고르기"
+              onPress={() => set(choosing, true)}
+            >
+              {where.name}
+            </Button>
+          ) : (
+            <Text muted truncate>
+              {where.name}
+            </Text>
           )}
           <Row gap="xs">
             {now.name !== 'new' && (
@@ -742,7 +843,9 @@ export default function Panel() {
           <Text>{message}</Text>
         </Callout>
       )}
-      {failed ? (
+      {picking && seen ? (
+        <ProjectPicker where={seen} />
+      ) : failed ? (
         <LoadFailure failure={failed} />
       ) : !where ? (
         <Spinner label="프로젝트를 확인하는 중" />
