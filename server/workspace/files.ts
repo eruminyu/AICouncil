@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -155,6 +156,19 @@ export function getSessionDir(projectPath: string, sessionId: string): string {
   return path.join(path.resolve(projectPath), COUNCIL_DIR_NAME, 'sessions', sessionId);
 }
 
+/**
+ * 프로젝트의 `.ai-council/` 폴더를 준비한다. 폴더를 새로 만들 때는 그 안에 `.gitignore`(`*`)를 넣어
+ * 회의 · 릴레이 기록과 스냅샷이 그 프로젝트의 Git에 '추적되지 않은 파일'로 섞이지 않게 한다.
+ * 이미 있던 폴더는 건드리지 않는다 — 기록을 Git으로 함께 관리하기로 한 프로젝트일 수 있다.
+ */
+export async function ensureCouncilRoot(projectPath: string): Promise<string> {
+  const root = path.join(path.resolve(projectPath), COUNCIL_DIR_NAME);
+  // recursive로 만들면 새로 만든 맨 위 폴더를 돌려주고, 이미 있었으면 아무것도 돌려주지 않는다.
+  const created = await fs.mkdir(root, { recursive: true });
+  if (created) await fs.writeFile(path.join(root, '.gitignore'), '*\n', 'utf8').catch(() => undefined);
+  return root;
+}
+
 export function makeSessionId(title: string): string {
   const now = new Date();
   const stamp = [
@@ -201,6 +215,8 @@ export async function listSessions(projectPath: string): Promise<SessionSummary[
         relayTurnCount: Array.isArray(s.relayTurns) ? s.relayTurns.length : 0,
         tasksDone: s.tasks.filter((t) => t.completed).length,
         tasksTotal: s.tasks.length,
+        councilPhase: s.council?.phase,
+        councilKind: s.council?.kind,
       });
     } catch {
       // ignore corrupted entry
@@ -377,13 +393,45 @@ export async function readSingleProjectFile(
   };
 }
 
+/**
+ * 같은 세션 폴더를 앱 서버와 명령줄 실행(Orca 포함)이 함께 쓸 수 있다. 쓰는 도중의 파일을 다른 쪽이
+ * 읽지 않도록 임시 파일에 쓴 뒤 이름을 바꾼다. Windows에서는 누군가 그 파일을 읽고 있으면 이름 바꾸기가
+ * 잠깐 실패할 수 있어 몇 번 다시 시도하고, 그래도 안 되면 예전 방식대로 직접 덮어쓴다.
+ */
+export async function writeFileAtomic(filePath: string, content: string): Promise<void> {
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
+  await fs.writeFile(tmpPath, content, 'utf8');
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await fs.rename(tmpPath, filePath);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      const retryable = code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
+      if (!retryable || attempt >= 4) {
+        try {
+          await fs.writeFile(filePath, content, 'utf8');
+        } finally {
+          await fs.rm(tmpPath, { force: true }).catch(() => {});
+        }
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 40 * (attempt + 1)));
+    }
+  }
+}
+
 export async function saveSession(session: SessionState): Promise<void> {
   session.updatedAt = new Date().toISOString();
   const dir = getSessionDir(session.projectPath, session.id);
+  await ensureCouncilRoot(session.projectPath);
   await fs.mkdir(dir, { recursive: true });
 
-  await fs.writeFile(path.join(dir, 'session.json'), JSON.stringify(session, null, 2), 'utf8');
-  await fs.writeFile(path.join(dir, 'transcript.md'), renderTranscriptMarkdown(session), 'utf8');
+  await writeFileAtomic(path.join(dir, 'session.json'), JSON.stringify(session, null, 2));
+  // transcript.md는 예전 토론 기록용이다. 토론이 회의로 바뀐 뒤 새 세션에는 기록이 없으므로 빈 파일을 만들지 않는다.
+  if (session.turns.length > 0) {
+    await fs.writeFile(path.join(dir, 'transcript.md'), renderTranscriptMarkdown(session), 'utf8');
+  }
 
   if (session.specMarkdown.trim()) {
     await fs.writeFile(path.join(dir, 'SPEC.md'), session.specMarkdown, 'utf8');

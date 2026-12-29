@@ -2,7 +2,9 @@ export type AgentId = 'claude' | 'agy' | 'codex';
 
 export type AutomationMode = 'semi-auto' | 'safe';
 
-export type SessionMode = 'relay' | 'debate' | 'build';
+// 'debate'는 회의(council)로 교체된 예전 초안↔반박 방식이다. 예전 세션 파일을 읽기 전용으로
+// 열 수 있어야 해서 값만 남겨 두었고, 새로 실행되는 경로는 없다.
+export type SessionMode = 'relay' | 'debate' | 'build' | 'council';
 
 export type RelayPermissionMode = 'write' | 'read-only';
 
@@ -110,6 +112,7 @@ export interface AppConfig {
   defaultDebateRounds: number;
   maxAutoRetries: number;
   remoteAccess?: RemoteAccessConfig;
+  council?: CouncilDefaults;
 }
 
 export interface FileNode {
@@ -237,6 +240,8 @@ export interface SessionState {
   relayNextIndex?: number;
   relayTurns?: RelayTurn[];
   handoffMarkdown?: string;
+  // 사회자 진행형 회의 상태. 회의를 한 번도 열지 않은 세션에는 없다.
+  council?: CouncilState;
   createdAt: string;
   updatedAt: string;
 }
@@ -251,16 +256,16 @@ export interface SessionSummary {
   relayTurnCount?: number;
   tasksDone: number;
   tasksTotal: number;
+  councilPhase?: CouncilPhase;
+  councilKind?: CouncilKind;
 }
 
 export type SSEEvent =
   | { type: 'connected'; sessionId: string }
   | { type: 'session_updated'; session: SessionState }
-  | { type: 'turn_started'; sessionId: string; turn: DebateTurn }
-  | { type: 'turn_delta'; sessionId: string; turnId: string; chunk: string }
-  | { type: 'turn_activity'; sessionId: string; turnId: string; item: ActivityItem }
-  | { type: 'turn_usage'; sessionId: string; turnId: string; usage: TurnUsage }
-  | { type: 'turn_completed'; sessionId: string; turn: DebateTurn }
+  // 회의 상태는 세션 전체보다 훨씬 작아서 따로 보낸다(릴레이 기록이 큰 세션은 수 MB가 된다).
+  | { type: 'council_updated'; sessionId: string; council: CouncilState; runStatus: SessionState['runStatus']; gateMessage?: string }
+  | { type: 'council_activity'; sessionId: string; actorId: string; item: ActivityItem }
   | { type: 'relay_turn_started'; sessionId: string; turn: RelayTurn }
   | { type: 'relay_turn_delta'; sessionId: string; turnId: string; chunk: string }
   | { type: 'relay_turn_activity'; sessionId: string; turnId: string; item: ActivityItem }
@@ -273,6 +278,218 @@ export type SSEEvent =
   | { type: 'build_usage'; sessionId: string; attemptId: string; role: 'worker' | 'reviewer'; usage: TurnUsage }
   | { type: 'status'; sessionId: string; message: string }
   | { type: 'error'; sessionId: string; message: string };
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Council (사회자 진행형 회의) Types
+//
+// 예전 토론은 발언 전문을 매 턴 다시 넣는 방식이라 회차가 늘수록 주제가 커졌다.
+// 회의는 대화 전문 대신 아래 구조화된 상태(목적서 · 쟁점 장부)를 기준으로 진행한다.
+// 진행 순서 · 상한 · 종료 조건은 코드가 갖고, AI는 각 단계의 내용만 채운다.
+// ─────────────────────────────────────────────────────────────────────────────
+
+// review: 이미 있는 문서 · 계획이 맞는지 점검 / discuss: 아이디어 제출과 선택지 비교
+export type CouncilKind = 'review' | 'discuss';
+
+export type CouncilPhase =
+  | 'idle'
+  | 'briefing' // 사회자가 목적서 작성 중
+  | 'awaiting_brief' // 목적서 확인 대기 (사용자 게이트)
+  | 'reviewing' // 참석자 각자 검토(또는 아이디어 제출) 중
+  | 'triaging' // 사회자가 쟁점 정리 중
+  | 'discussing' // 쟁점별 짧은 문답 중
+  | 'concluding' // 사회자가 결론 작성 중
+  | 'done'
+  | 'error'
+  | 'aborted';
+
+export type CouncilSeverity = 'blocker' | 'major' | 'minor';
+
+// 사용자가 중간에 확인하는 세 시점의 문서. 그 시점의 내용으로 고정한 사본을 남긴다.
+export type CouncilCheckpoint = 'plan' | 'midpoint' | 'final';
+
+export interface GlossaryEntry {
+  term: string;
+  plain: string;
+}
+
+export interface CouncilLimits {
+  maxFindingsPerParticipant: number;
+  maxDiscussIssues: number;
+  maxExchangesPerIssue: number;
+  maxReplyChars: number;
+  reviewTimeoutSec: number;
+  shortTimeoutSec: number;
+  moderatorTimeoutSec: number;
+}
+
+export interface CouncilDefaults {
+  moderatorAgent: AgentId;
+  moderatorModel?: string;
+  moderatorEffort?: string;
+  autoApproveBrief: boolean;
+  limits: CouncilLimits;
+}
+
+export interface CouncilParticipant {
+  id: string; // 'p1', 'p2' …
+  agentId: AgentId;
+  label: string;
+  lens: string; // 이 참석자가 맡은 관점
+  modelOverride?: string;
+  effortOverride?: string;
+  status: 'pending' | 'working' | 'done' | 'failed';
+  error?: string;
+}
+
+export interface CouncilModerator {
+  agentId: AgentId;
+  modelOverride?: string;
+  effortOverride?: string;
+}
+
+export interface CouncilBrief {
+  plainSummary: string;
+  goal: string;
+  inScope: string[];
+  outOfScope: string[];
+  questions: string[];
+  doneWhen: string;
+  // 추측으로 채우지 않고 사용자에게 확인을 요청할 정보
+  missingInfo: string[];
+  glossary: GlossaryEntry[];
+  approved: boolean;
+  approvedAt?: string;
+  userNote?: string;
+}
+
+// 검토(review)와 회의(discuss)가 같은 모양을 쓴다. 칸의 뜻만 다르다.
+export interface CouncilFinding {
+  id: string; // 'p1-F1'
+  participantId: string;
+  title: string;
+  detail: string; // 검토: 무엇이 문제인가 / 회의: 제안 내용
+  evidence: string; // 검토: 근거 위치 / 회의: 장점 · 근거
+  suggestion: string; // 검토: 수정 제안 / 회의: 우려 · 위험
+  severity: CouncilSeverity; // 회의에서는 항상 'major'
+  // 자유 회의에서만 쓴다. 참석자는 고르지 않은 선택지도 함께 적으므로, "적었다"와 "지지한다"를 갈라 두어야
+  // 반대한 선택지가 지지를 받은 것처럼 집계되지 않는다.
+  position?: CouncilPosition;
+  // 자유 회의에서만 쓴다. 이 제안이 답하는 목적서 질문의 번호(1부터). 참석자가 적지 않았으면 없다.
+  questionIndex?: number;
+}
+
+/** 자유 회의에서 참석자가 선택지 하나에 대해 밝힌 입장. recommend는 질문마다 많아야 하나(그 사람의 선택)다. */
+export type CouncilPosition = 'recommend' | 'acceptable' | 'against';
+
+export type CouncilIssueStatus =
+  | 'confirmed' // 서로 다른 참석자 2명 이상이 같은 결론
+  | 'checking' // 다른 참석자의 확인을 기다리는 중
+  | 'needs_user' // 의견이 갈려 사용자가 정해야 함
+  | 'dropped' // 확인 과정에서 근거 부족으로 철회 · 기각
+  | 'parked' // 회의 범위 밖이라 보류
+  | 'minor' // 검토: 사소해서 확인 없이 수용 / 회의: 고른 사람은 없지만 받아들일 수 있다는 의견이 있는 차선
+  | 'unchecked'; // 확인 예산(쟁점 수 · 참석자 수)이 모자라 확인하지 못함
+
+export interface CouncilStance {
+  participantId: string;
+  round: number;
+  // 1회차(확인자): agree · disagree · amend / 2회차(지적자): withdraw · maintain · amend
+  stance: 'agree' | 'disagree' | 'amend' | 'withdraw' | 'maintain';
+  reason: string;
+  amendment?: string;
+  createdAt: string;
+}
+
+export interface CouncilIssue {
+  id: string; // 'I1'
+  title: string;
+  summary: string;
+  severity: CouncilSeverity;
+  status: CouncilIssueStatus;
+  raisedBy: string[]; // 참석자 id. 검토: 지적한 사람 / 회의: 지지한 사람(고른 사람 + 받아들일 수 있다고 한 사람)
+  pickedBy?: string[]; // 회의: 이 제안을 자기 선택으로 고른 사람 (raisedBy의 일부)
+  opposedBy?: string[]; // 회의: 처음 의견을 낼 때부터 권하지 않는다고 한 사람
+  // 회의: 이 제안이 답하는 목적서 질문의 번호(1부터). 같은 질문의 제안끼리 선택이 갈렸는지 볼 때 쓴다.
+  questionIndex?: number;
+  findingIds: string[];
+  question?: string;
+  askWhom: string[];
+  stances: CouncilStance[];
+  suggestion?: string;
+  resolution?: string;
+  reason?: string; // 분류 이유(보류 · 경미 등)
+}
+
+export interface CouncilUserDecision {
+  issueId?: string;
+  question: string;
+  // supporters에는 참석자 id('p1' …)만 담는다. 이름으로 바꿔 보여 주는 일은 화면 쪽이 한다.
+  options: Array<{ label: string; supporters: string[]; reason: string }>;
+  recommendation?: string;
+}
+
+export interface CouncilFinal {
+  plainSummary: string;
+  answers: Array<{ question: string; answer: string; confidence: 'high' | 'medium' | 'low' }>;
+  decisions: string[];
+  actionItems: Array<{ text: string; issueId?: string; doneWhen?: string }>;
+  userDecisions: CouncilUserDecision[];
+  parked: string[];
+  glossary: GlossaryEntry[];
+}
+
+export interface CouncilLogEntry {
+  time: string; // ISO
+  phase: CouncilPhase;
+  kind: 'info' | 'warn' | 'error';
+  text: string;
+}
+
+export interface CouncilStats {
+  calls: number;
+  totalTokens: number;
+  costUsd: number;
+  startedAt?: string;
+  finishedAt?: string;
+  durationMs: number;
+}
+
+export interface CouncilState {
+  version: 1;
+  kind: CouncilKind;
+  phase: CouncilPhase;
+  moderator: CouncilModerator;
+  participants: CouncilParticipant[];
+  limits: CouncilLimits;
+  autoApproveBrief: boolean;
+  brief?: CouncilBrief;
+  findings: CouncilFinding[];
+  participantSummaries: Record<string, string>; // 참석자 id → 한 줄 총평
+  midSummary?: { plainSummary: string; glossary: GlossaryEntry[] };
+  issues: CouncilIssue[];
+  final?: CouncilFinal;
+  log: CouncilLogEntry[];
+  stats: CouncilStats;
+  // 항상 최신 내용으로 덮어쓰는 보고서와, 그 시점에 고정해 두는 사본의 절대 경로
+  reportPath?: string;
+  checkpoints: { plan?: string; midpoint?: string; final?: string };
+  error?: string;
+}
+
+// 세션 폴더의 council.json 모양. 명령줄 · Orca 패널처럼 앱 밖에서 회의를 읽는 쪽과의 약속이다.
+// 바꿀 때는 version을 올리고 읽는 쪽(integrations/orca)을 함께 고친다.
+export interface CouncilFile {
+  version: 1;
+  sessionId: string;
+  title: string;
+  agenda: string;
+  projectPath: string;
+  pinnedFiles: string[];
+  runStatus: SessionState['runStatus'];
+  gateMessage?: string;
+  updatedAt: string;
+  council: CouncilState;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Remote Access, Host Shell Console & Slash Command Types

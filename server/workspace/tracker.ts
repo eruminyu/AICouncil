@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { DiffFileSummary } from '../../shared/types.js';
 import { createUnifiedDiff } from '../utils/diff.js';
-import { COUNCIL_DIR_NAME, toPosix } from './files.js';
+import { COUNCIL_DIR_NAME, ensureCouncilRoot, toPosix } from './files.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -115,6 +115,7 @@ export class SnapshotTracker implements WorkspaceTracker {
     const snapshotId = `${Date.now()}_${safeLabel}`;
     const snapDir = this.getSnapshotDir(snapshotId);
     const filesDir = path.join(snapDir, 'files');
+    await ensureCouncilRoot(this.rootPath);
     await fs.mkdir(filesDir, { recursive: true });
 
     const files = await scanTextFiles(this.rootPath);

@@ -4,6 +4,9 @@ import type {
   AgentModelsMap,
   AppConfig,
   BrowseDirResult,
+  CouncilBrief,
+  CouncilKind,
+  CouncilState,
   FileNode,
   HostShellKind,
   ProjectInfo,
@@ -22,6 +25,17 @@ export interface GitWorktreeInfo {
   branch: string;
   isMain: boolean;
   bare?: boolean;
+}
+
+export type CouncilBriefEdits = Partial<
+  Pick<CouncilBrief, 'goal' | 'inScope' | 'outOfScope' | 'questions' | 'doneWhen'>
+>;
+
+export interface CouncilSnapshot {
+  council: CouncilState | null;
+  runStatus: SessionState['runStatus'];
+  gateMessage?: string;
+  running: boolean;
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -283,9 +297,11 @@ export const api = {
       { method: 'DELETE' }
     ),
 
-  abortSession: (sessionId: string) =>
+  // 서버 프로세스 밖에서 도는 회의는 세션 폴더를 알아야 중단할 수 있어 projectPath를 함께 보낸다.
+  abortSession: (sessionId: string, projectPath?: string) =>
     request<{ aborted: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}/abort`, {
       method: 'POST',
+      body: JSON.stringify({ projectPath }),
     }),
 
   runRelay: (
@@ -324,51 +340,51 @@ export const api = {
       { method: 'POST', body: JSON.stringify(payload) }
     ),
 
-  runDebate: (
+  // ── 사회자 진행형 회의 ──
+  startCouncil: (
     sessionId: string,
     payload: {
       projectPath: string;
-      userSteering?: string;
-      roundsToRun?: number;
-      ultraBoost?: boolean;
+      kind: CouncilKind;
+      participantAgentIds?: AgentId[];
+      moderatorAgentId?: AgentId;
+      autoApproveBrief?: boolean;
     }
   ) =>
-    request<{ started: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}/debate/run`, {
+    request<{ started: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}/council/start`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
-  runThirdOpinion: (
+  continueCouncil: (
     sessionId: string,
-    payload: {
-      projectPath: string;
-      agentId?: AgentId;
-      userSteering?: string;
-      ultraBoost?: boolean;
-    }
+    payload: { projectPath: string; brief?: CouncilBriefEdits; userNote?: string }
   ) =>
     request<{ started: boolean }>(
-      `/api/sessions/${encodeURIComponent(sessionId)}/debate/third-opinion`,
+      `/api/sessions/${encodeURIComponent(sessionId)}/council/continue`,
       { method: 'POST', body: JSON.stringify(payload) }
     ),
 
-  retryDebateTurn: (
-    sessionId: string,
-    payload: { projectPath: string; turnId: string; ultraBoost?: boolean }
-  ) =>
+  reviseCouncilBrief: (sessionId: string, payload: { projectPath: string; userNote: string }) =>
     request<{ started: boolean }>(
-      `/api/sessions/${encodeURIComponent(sessionId)}/debate/retry-turn`,
+      `/api/sessions/${encodeURIComponent(sessionId)}/council/revise-brief`,
       { method: 'POST', body: JSON.stringify(payload) }
     ),
 
-  finalizeDebate: (
-    sessionId: string,
-    payload: { projectPath: string; synthesizerAgentId?: AgentId }
-  ) =>
-    request<{ started: boolean }>(
-      `/api/sessions/${encodeURIComponent(sessionId)}/debate/finalize`,
+  exportCouncilTasks: (sessionId: string, payload: { projectPath: string }) =>
+    request<{ session: SessionState }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/council/export-tasks`,
       { method: 'POST', body: JSON.stringify(payload) }
     ),
+
+  getCouncil: (sessionId: string, projectPath: string) =>
+    request<CouncilSnapshot>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/council?projectPath=${encodeURIComponent(projectPath)}`
+    ),
+
+  // fetch가 아니라 새 탭과 iframe의 주소로 쓰이므로 URL만 만든다.
+  councilReportUrl: (sessionId: string, projectPath: string, variant = 'standalone') =>
+    `/api/sessions/${encodeURIComponent(sessionId)}/council/report?projectPath=${encodeURIComponent(projectPath)}&variant=${encodeURIComponent(variant)}`,
 
   runBuild: (
     sessionId: string,

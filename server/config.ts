@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AgentConfig, AgentId, AppConfig, RolePreset } from '../shared/types.js';
+import type { AgentConfig, AgentId, AppConfig, CouncilDefaults, RolePreset } from '../shared/types.js';
 import { findBinary } from './utils/windows.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -124,6 +124,31 @@ export const DEFAULT_ROLE_PRESETS: RolePreset[] = [
   },
 ];
 
+// 회의 기본값. 상한은 "회의가 길어지지 않게" 하는 장치라서 일부러 작게 잡았다.
+// 시간 제한은 가장 느린 조합(높은 추론 강도 + 큰 문서)이 한 번에 끝나는 정도로 두고,
+// 넘기면 그 참석자만 빠진 채 회의를 계속한다.
+export const DEFAULT_COUNCIL: CouncilDefaults = {
+  moderatorAgent: 'claude',
+  autoApproveBrief: false,
+  limits: {
+    maxFindingsPerParticipant: 6,
+    maxDiscussIssues: 6,
+    maxExchangesPerIssue: 2,
+    maxReplyChars: 400,
+    reviewTimeoutSec: 900,
+    shortTimeoutSec: 420,
+    moderatorTimeoutSec: 420,
+  },
+};
+
+export function mergeCouncilDefaults(partial?: Partial<CouncilDefaults> | null): CouncilDefaults {
+  return {
+    ...DEFAULT_COUNCIL,
+    ...(partial ?? {}),
+    limits: { ...DEFAULT_COUNCIL.limits, ...(partial?.limits ?? {}) },
+  };
+}
+
 export const DEFAULT_CONFIG: AppConfig = {
   agents: {
     claude: {
@@ -155,6 +180,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   recentProjects: [],
   defaultDebateRounds: 2,
   maxAutoRetries: 2,
+  council: DEFAULT_COUNCIL,
 };
 
 let cachedConfig: AppConfig | null = null;
@@ -195,6 +221,7 @@ export async function loadConfig(): Promise<AppConfig> {
       defaultDebateRounds: parsed.defaultDebateRounds ?? DEFAULT_CONFIG.defaultDebateRounds,
       maxAutoRetries: parsed.maxAutoRetries ?? DEFAULT_CONFIG.maxAutoRetries,
       remoteAccess: parsed.remoteAccess,
+      council: mergeCouncilDefaults(parsed.council),
     };
   } catch {
     const fresh = structuredClone(DEFAULT_CONFIG);
