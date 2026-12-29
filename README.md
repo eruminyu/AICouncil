@@ -8,6 +8,38 @@
 
 ---
 
+## AI 에이전트에게 설치 맡기기
+
+쓰고 있는 코딩 에이전트(Claude Code · Codex · Antigravity 등)의 대화창에 이 저장소 주소를 붙여 넣고 설치해 달라고 하면 됩니다.
+
+```text
+https://github.com/eruminyu/AICouncil 받아서 AI 회의 스킬을 쓸 수 있게 설치해 줘
+```
+
+에이전트가 저장소를 받아 `npm run setup` 을 실행하면 의존성 설치 → 빌드 → 스킬 설치 → 점검이 한 번에 끝나고, 그 컴퓨터에 있는 에이전트(Claude Code · Codex · Antigravity)가 읽는 곳마다 `ai-council` 스킬이 놓입니다. 그 뒤로는 **새 대화에서 "회의 열어 줘"** 라고 말하면 됩니다.
+
+직접 하려면 세 줄입니다.
+
+```powershell
+git clone https://github.com/eruminyu/AICouncil.git
+cd AICouncil
+npm run setup
+```
+
+- 주소만 붙여 넣으면 에이전트에 따라 저장소를 요약만 하거나 설치할지 되묻기도 합니다. 그때는 "설치해 줘"라고 답하면 됩니다.
+- 필요한 것: Git, [Node.js](https://nodejs.org/) 20 이상, 그리고 설치 · 로그인해 둔 AI CLI **2개 이상**(`claude` · `agy` · `codex` 중)
+- 받은 폴더는 지우거나 옮기지 마세요. 스킬이 이 폴더 안의 회의 도구를 부릅니다. 옮겼다면 그 폴더에서 `npm run setup` 을 다시 실행하면 됩니다.
+- 새 판으로 올릴 때는 `git pull` 후 `npm run setup`, 지울 때는 `npm run setup -- --uninstall`(스킬과 연결만 지웁니다).
+- **에이전트라면** [AGENTS.md](AGENTS.md)를 읽어 주세요. 받을 곳 · 결과를 전하는 법 · 하지 말아야 할 것이 적혀 있습니다.
+
+| 에이전트 | 스킬이 보이는 방식 | 회의를 부르는 말 |
+|---|---|---|
+| Claude Code | `~/.claude/skills/ai-council` (공용 폴더로 가는 연결) | "회의 열어 줘", "이 계획서 다른 AI들한테 검토시켜 줘" |
+| Codex | `~/.agents/skills/ai-council` 을 직접 읽음 | "ai-council 스킬로 회의 열어 줘"처럼 이름을 넣으면 확실합니다 |
+| Antigravity (AGY) | `~/.gemini/config/skills/ai-council` (공용 폴더로 가는 연결) | "회의 열어 줘" |
+
+---
+
 ## 한눈에 보는 3가지 협업 모드
 
 | 모드 | 언제 쓰나요? | 핵심 특징 |
@@ -80,10 +112,10 @@ AICouncil은 PC에 설치된 로컬 AI CLI를 실행합니다. 사용하실 CLI�
 
 ### 명령줄에서 회의 열기
 
-소스로 받아 빌드했다면 앱을 띄우지 않고도 회의를 열 수 있습니다. *(단독 실행 앱 `.exe`에는 명령줄 도구가 들어 있지 않습니다.)*
+소스로 받아 설치했다면 앱을 띄우지 않고도 회의를 열 수 있습니다. *(단독 실행 앱 `.exe`에는 명령줄 도구가 들어 있지 않습니다.)*
 
 ```powershell
-npm run build
+npm run setup                              # 처음 한 번: 의존성 설치 · 빌드 · 스킬 설치 · 점검
 node dist/server/server/cli.js doctor      # Node · AI CLI · 설정 확인
 node dist/server/server/cli.js council start --kind review --agenda "이 계획서가 앞뒤가 맞는지 봐 주세요" --file docs/plan.md --project C:\내\프로젝트
 node dist/server/server/cli.js --help      # 전체 사용법
@@ -94,7 +126,7 @@ node dist/server/server/cli.js --help      # 전체 사용법
 
 ### Orca에서 쓰기
 
-Orca를 쓰신다면 대화에서 말로 회의를 열거나(스킬), 회의만 맡는 봇을 두거나, 사이드바 패널로 볼 수 있습니다. 설치와 사용법은 **[integrations/orca/README.md](integrations/orca/README.md)** 를 참고하세요.
+Orca를 쓰신다면 대화에서 말로 회의를 열거나(위에서 설치한 스킬), 회의만 맡는 봇을 두거나, 사이드바 패널로 볼 수 있습니다. 봇을 어떤 모델로 만들지와 패널을 불러오는 방법은 **[integrations/orca/README.md](integrations/orca/README.md)** 를 참고하세요.
 
 ---
 
