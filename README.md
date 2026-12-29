@@ -27,7 +27,11 @@ node AICouncil/scripts/setup.mjs --skill-only
 
 - 주소만 붙여 넣으면 에이전트에 따라 저장소를 요약만 하거나 설치할지 되묻기도 합니다. 그때는 "설치해 줘"라고 답하면 됩니다.
 - 필요한 것: Git, [Node.js](https://nodejs.org/) 20 이상, 그리고 설치 · 로그인해 둔 AI CLI **2개 이상**(`claude` · `agy` · `codex` 중)
-- 다른 길로 받아도 됩니다. 스킬 설치 도구를 쓰신다면 `npx skills add eruminyu/AICouncil`, 손으로 하신다면 `skills/ai-council` 폴더를 에이전트의 스킬 폴더에 폴더째 복사합니다(Claude Code `~/.claude/skills/` · Codex `~/.agents/skills/` · Antigravity `~/.gemini/config/skills/`).
+- 다른 길로 받아도 됩니다. 셋 다 스킬 폴더만 가져가는 길입니다.
+  - 스킬 설치 도구: `npx skills add eruminyu/AICouncil -g` (`-g` 를 빼면 지금 폴더의 프로젝트에만 놓입니다)
+  - Codex에 들어 있는 skill-installer: Codex 대화에서 `https://github.com/eruminyu/AICouncil/tree/main/skills/ai-council` 를 건네며 스킬로 설치해 달라고 합니다(`~/.codex/skills/` 에 놓입니다)
+  - 손으로: `skills/ai-council` 폴더를 에이전트의 스킬 폴더에 폴더째 복사합니다(Claude Code `~/.claude/skills/` · Codex `~/.agents/skills/` · Antigravity `~/.gemini/config/skills/`)
+  - 아래의 **전체 설치**를 해 둔 컴퓨터에서는 이 길들을 쓰지 마세요. 스킬 설치 도구는 같은 이름의 스킬을 덮어쓰고, 그러면 스킬이 화면 앱과 다른 설정(`~/.aicouncil/config.json`)을 읽게 됩니다. 그렇게 됐다면 받아 둔 폴더에서 `npm run setup` 을 다시 실행하면 돌아옵니다.
 - 회의 설정(참석자 · 모델 · 사회자)은 처음 쓸 때 홈 폴더의 `.aicouncil/config.json` 에 만들어집니다. 화면이 없는 방식이라, 바꾸려면 이 파일을 고칩니다.
 - 새 판으로 올릴 때는 같은 두 줄을 다시 실행하고, 지울 때는 `node AICouncil/scripts/setup.mjs --uninstall`(스킬과 연결만 지웁니다).
 - **에이전트라면** [AGENTS.md](AGENTS.md)를 읽어 주세요. 설치 방식을 고르는 법 · 결과를 전하는 법 · 하지 말아야 할 것이 적혀 있습니다.
