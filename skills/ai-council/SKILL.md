@@ -15,23 +15,13 @@ description: >-
 누가 무엇을 말했고 무엇이 정해졌는지는 도구가 만든다. 당신의 의견을 섞거나 결과를 고쳐 쓰지 않는다.
 
 <!-- aicouncil:setup:start -->
-## 먼저 확인 — 이 컴퓨터에 설치되어 있는가
+## 먼저 확인 — 명령의 경로
 
-아래 명령들에 `<AICouncil 폴더>` 라는 글자가 그대로 보인다면, 스킬 글만 복사되어 왔고 회의 도구는 아직 이 컴퓨터에 맞춰 설치되지 않은 상태다. 회의를 열기 전에 한 번만 다음을 한다.
+이 스킬은 폴더만으로 동작한다. 회의 도구가 이 글과 같은 폴더의 `scripts/aicouncil.mjs` 에 들어 있어서, Node.js 20 이상만 있으면 따로 설치할 것이 없다.
 
-1. 이미 받아 둔 AICouncil이 있는지 본다. 홈 폴더의 `.agents/skills/ai-council/.installed-by-aicouncil.json` 파일이 있으면 그 안의 `source` 가 AICouncil 폴더다. 있으면 3번으로 간다.
-2. 없으면 사용자에게 "AICouncil을 받아 설치하겠다"고 알리고 저장소를 받는다. 받을 곳은 사용자가 정한 곳, 말이 없으면 홈 폴더 아래 `AICouncil` 이다. 임시 폴더에는 받지 않는다(이 스킬이 그 폴더의 도구를 계속 부른다).
-   ```
-   git clone https://github.com/eruminyu/AICouncil.git "<받을 곳>"
-   ```
-3. 그 폴더에서 설치한다. Node.js 20 이상이 필요하고 몇 분 걸릴 수 있다.
-   ```
-   npm run setup
-   ```
-   의존성 설치 · 빌드 · 스킬 설치 · 점검을 차례로 하고, 이 글을 실제 경로가 채워진 판으로 바꿔 놓는다. 끝에 나오는 요약(쓸 수 있는 AI, 모자란 것)을 사용자에게 전한다.
-4. 바뀐 글은 새 대화부터 읽힌다. 지금 대화에서 바로 이어 가려면 아래 명령의 `<AICouncil 폴더>` 자리에 방금 설치한 폴더의 경로를 넣어 쓴다.
-
-자세한 설치 안내는 저장소의 `AGENTS.md` 에 있다.
+- 아래 명령의 `<스킬 폴더>` 는 **이 `SKILL.md` 가 있는 폴더의 절대 경로**다. 명령을 실행할 때 실제 경로로 바꿔 쓴다.
+- 이 컴퓨터에서 처음 쓰는 것이면 회의를 열기 전에 한 번 점검한다: `node "<스킬 폴더>/scripts/aicouncil.mjs" doctor --json`. `ok` 가 `false` 면 아직 회의를 열 수 없다. 회의에는 설치하고 로그인해 둔 AI 명령줄 도구(`claude` · `agy` · `codex`)가 2개 이상 필요하다. 무엇이 모자란지 사용자에게 알리고 멈춘다(이 도구들의 설치와 로그인은 사용자가 한다).
+- 화면이 있는 앱이나 Orca 사이드바 패널까지 쓰려면 저장소를 받아 설치한다: https://github.com/eruminyu/AICouncil 의 `AGENTS.md`.
 <!-- aicouncil:setup:end -->
 
 ## 명령
@@ -39,11 +29,11 @@ description: >-
 모든 명령은 아래로 시작한다. `--json` 을 붙이면 결과가 JSON 한 덩어리로 나온다(진행 로그는 표준 오류).
 
 ```
-node "<AICouncil 폴더>/dist/server/server/cli.js" <명령> ...
+node "<스킬 폴더>/scripts/aicouncil.mjs" <명령> ...
 ```
 
 끝난 뒤의 상태 코드: `0` 정상 · `1` 실패 · `2` 명령을 잘못 씀 · `3` 기다리는 시간이 다 됨(같은 명령을 다시 실행하면 이어서 기다린다).
-전체 사용법은 `node "<AICouncil 폴더>/dist/server/server/cli.js" --help` 로 볼 수 있다.
+전체 사용법은 `node "<스킬 폴더>/scripts/aicouncil.mjs" --help` 로 볼 수 있다.
 
 아래 명령에서 `<id>` 는 회의를 시작할 때 받은 `sessionId`, `<프로젝트>` 는 사용자가 작업 중인 프로젝트의 최상위 폴더다. 어느 프로젝트의 회의인지 알 수 없으면(프로젝트 폴더에서 열린 대화가 아니면) 사용자에게 묻는다.
 
@@ -86,25 +76,26 @@ node "<AICouncil 폴더>/dist/server/server/cli.js" <명령> ...
 먼저 사용자에게 **어떤 종류의 회의를 어떤 안건으로 여는지 한 줄로 알린다.** 답을 기다리지 않고 바로 시작한다.
 
 ```
-node "<AICouncil 폴더>/dist/server/server/cli.js" council start --kind <review|discuss> --title "<짧은 제목>" --agenda-file "<안건 파일>" --file <문서 경로> --project "<프로젝트>" --detach --json
+node "<스킬 폴더>/scripts/aicouncil.mjs" council start --kind <review|discuss> --title "<짧은 제목>" --agenda-file "<안건 파일>" --file <문서 경로> --project "<프로젝트>" --detach --json
 ```
 
 - `--title` 은 안건을 스무 자 안팎으로 줄인 이름이다. 회의 목록과 문서 제목에 쓰인다(예: "자동 저장 시점 정하기").
 - `--file` 은 프로젝트 폴더 기준 경로이고 여러 번 쓸 수 있다. 문서 검토에는 검토할 문서를 반드시 넣는다. 자유 회의에서도 사용자가 가리킨 문서나 코드가 있으면 넣는다. 사용자가 가리키지 않은 파일은 넣지 않는다(참석자는 필요하면 프로젝트의 다른 파일을 읽기 전용으로 볼 수 있다).
 - 회의 기록은 프로젝트 폴더 안의 `.ai-council/` 에 쌓인다.
 - 참석자와 사회자는 사용자가 정해 둔 설정을 따른다. 사용자가 따로 말할 때만 `--participants claude,codex` · `--moderator claude` 로 바꾼다.
+- 설정을 바꾸고 싶다고 하면 `doctor --json` 결과의 `configPath` 가 설정 파일의 위치다. 위치만 알려 주고, 파일의 내용을 통째로 출력하지 않는다(원격 접속 토큰이 들어 있을 수 있다).
 - 결과의 `sessionId` 를 기억한다.
 
 ### 3. 확인 지점 ① 초기 플랜 — 여기서 반드시 멈춘다
 
 ```
-node "<AICouncil 폴더>/dist/server/server/cli.js" council wait --session <id> --until brief --timeout-sec 100 --project "<프로젝트>" --json
+node "<스킬 폴더>/scripts/aicouncil.mjs" council wait --session <id> --until brief --timeout-sec 100 --project "<프로젝트>" --json
 ```
 
 상태 코드가 `3` 이면 같은 명령을 다시 실행한다. `phase` 가 `awaiting_brief` 가 되면 사회자가 쓴 목적서(무엇을 다루고 무엇을 다루지 않을지 적은 한 장짜리 문서)가 준비된 것이다. 내용을 읽는다.
 
 ```
-node "<AICouncil 폴더>/dist/server/server/cli.js" council show --session <id> --part brief --project "<프로젝트>" --json
+node "<스킬 폴더>/scripts/aicouncil.mjs" council show --session <id> --part brief --project "<프로젝트>" --json
 ```
 
 사용자에게 보여 줄 것:
@@ -118,9 +109,9 @@ node "<AICouncil 폴더>/dist/server/server/cli.js" council show --session <id> 
 사용자의 답에 따라:
 
 ```
-승인      node "<AICouncil 폴더>/dist/server/server/cli.js" council continue --session <id> --project "<프로젝트>" --detach --json
-고치기    node "<AICouncil 폴더>/dist/server/server/cli.js" council revise --session <id> --note-file "<고칠 내용 파일>" --project "<프로젝트>" --detach --json
-그만두기  node "<AICouncil 폴더>/dist/server/server/cli.js" council abort --session <id> --project "<프로젝트>" --json
+승인      node "<스킬 폴더>/scripts/aicouncil.mjs" council continue --session <id> --project "<프로젝트>" --detach --json
+고치기    node "<스킬 폴더>/scripts/aicouncil.mjs" council revise --session <id> --note-file "<고칠 내용 파일>" --project "<프로젝트>" --detach --json
+그만두기  node "<스킬 폴더>/scripts/aicouncil.mjs" council abort --session <id> --project "<프로젝트>" --json
 ```
 
 - 승인하면서 보탤 말이 있으면 `continue` 에 `--note-file "<파일>"` 을 붙인다.
@@ -129,8 +120,8 @@ node "<AICouncil 폴더>/dist/server/server/cli.js" council show --session <id> 
 ### 4. 확인 지점 ② 중간 요약 — 알리고 계속 간다
 
 ```
-node "<AICouncil 폴더>/dist/server/server/cli.js" council wait --session <id> --until midpoint --timeout-sec 100 --project "<프로젝트>" --json
-node "<AICouncil 폴더>/dist/server/server/cli.js" council show --session <id> --part midpoint --project "<프로젝트>" --json
+node "<스킬 폴더>/scripts/aicouncil.mjs" council wait --session <id> --until midpoint --timeout-sec 100 --project "<프로젝트>" --json
+node "<스킬 폴더>/scripts/aicouncil.mjs" council show --session <id> --part midpoint --project "<프로젝트>" --json
 ```
 
 참석자들이 각자 의견을 냈고 사회자가 겹치는 것을 합쳐 목록으로 만든 시점이다. 문서(`--checkpoint midpoint`)와 함께, `midSummary.plainSummary` 와 쟁점 목록(`issues` 의 제목 · 상태)을 두세 줄로 알린다. 3번을 건너뛰었다면 목적서 문서(`--checkpoint plan`)도 여기서 함께 보여 준다.
@@ -142,8 +133,8 @@ node "<AICouncil 폴더>/dist/server/server/cli.js" council show --session <id> 
 ### 5. 확인 지점 ③ 최종 요약
 
 ```
-node "<AICouncil 폴더>/dist/server/server/cli.js" council wait --session <id> --until done --timeout-sec 100 --project "<프로젝트>" --json
-node "<AICouncil 폴더>/dist/server/server/cli.js" council show --session <id> --part final --project "<프로젝트>" --json
+node "<스킬 폴더>/scripts/aicouncil.mjs" council wait --session <id> --until done --timeout-sec 100 --project "<프로젝트>" --json
+node "<스킬 폴더>/scripts/aicouncil.mjs" council show --session <id> --part final --project "<프로젝트>" --json
 ```
 
 `phase` 가 `done` 이면 결과의 `final` 을 읽어 다음을 전한다.
@@ -162,7 +153,7 @@ node "<AICouncil 폴더>/dist/server/server/cli.js" council show --session <id> 
 Orca 대화 안이라면(`ORCA_CHAT_SCRATCH_DIR` 이 있음):
 
 ```
-node "<AICouncil 폴더>/dist/server/server/cli.js" council report --session <id> --variant embed --checkpoint <plan|midpoint|final> --project "<프로젝트>" --json
+node "<스킬 폴더>/scripts/aicouncil.mjs" council report --session <id> --variant embed --checkpoint <plan|midpoint|final> --project "<프로젝트>" --json
 ```
 
 결과의 `directive` 값(`::orca-visual{...}`)을 답의 한 줄에 그대로, 코드 블록 밖에 쓴다. 그러면 문서가 대화 안에 그려진다.
@@ -188,12 +179,12 @@ Orca 밖이라면 `council status --session <id> --project "<프로젝트>" --js
 | `runnerLost: true` | 고장이 아니라 띄우는 방식이 이 환경과 맞지 않은 것이다. 위 "회의를 띄우는 방식"대로 `--hold` 로 다시 띄운다. |
 | `phase` 가 `error` (그 밖의 경우) | `error` 의 내용을 사용자에게 그대로 전한다. 같은 단계부터 다시 하려면 3번의 승인 명령(`council continue`)을 쓴다. |
 | `phase` 가 `aborted` | 멈춘 회의다. 같은 목적서로 다시 하려면 `council continue`. |
-| 명령 자체가 실행되지 않음 | `node "<AICouncil 폴더>/dist/server/server/cli.js" doctor --json` 으로 Node · 설치된 AI CLI · 설정을 확인한다. `cli.js` 가 없다면 AICouncil 폴더가 옮겨졌거나 빌드되지 않은 것이다. `<AICouncil 폴더>` 에서 `npm run setup` 을 다시 실행한다. 폴더가 아예 없으면 사용자에게 알리고 다시 받는다: `git clone https://github.com/eruminyu/AICouncil.git` → 그 폴더에서 `npm run setup`. |
+| 명령 자체가 실행되지 않음 | `node --version` 이 20 이상인지 본다. 회의 도구 파일(`<스킬 폴더>/scripts/aicouncil.mjs`)이 그 자리에 없다면 스킬이 옮겨졌거나 일부만 복사된 것이다. 사용자에게 알리고 스킬을 다시 설치한다(https://github.com/eruminyu/AICouncil 의 README. 저장소를 받아 설치했던 경우라면 그 폴더에서 `npm run setup`). 파일이 있는데도 안 되면 `node "<스킬 폴더>/scripts/aicouncil.mjs" doctor --json` 으로 설치된 AI CLI와 설정을 확인한다. |
 | 참석자가 2명 이상이어야 한다는 오류 | `doctor --json` 으로 어느 AI CLI가 설치되지 않았거나 설정에서 꺼져 있는지 확인해 알린다. 회의에는 설치되어 있고 켜진 AI CLI가 2개 이상 필요하다. |
 | `show --part` 결과의 한글이 깨져 보임 | 같은 명령에 `--ascii` 를 붙여 다시 실행한다(한글이 `\uXXXX` 로 나온다). |
 
 ## 사용량
 
 회의 한 번은 AI를 여러 번 부른다: 사회자 3번(목적서 · 정리 · 결론) + 참석자마다 의견 1번 + 짧은 문답(참석자마다 많아야 2번). 참석자가 3명이면 6~12번이고, 목적서를 다시 쓰게 하면 그때마다 1번이 더 든다.
-실측(2026-12-29, 가장 싼 모델 3종, 참석자 3명): 문서 검토 6번 · 95초 · 약 21만 토큰 / 자유 회의 7~9번 · 98~136초 · 약 18만~28만 토큰. 상위 모델에서는 시간과 사용량이 더 든다(미실측).
+실측(2026-12-29, 가장 싼 모델 3종, 참석자 3명): 문서 검토 6~9번 · 95~154초 · 약 21만~40만 토큰 / 자유 회의 7~9번 · 98~136초 · 약 18만~28만 토큰. 상위 모델에서는 시간과 사용량이 더 든다(미실측).
 그래서 사소한 질문에는 회의를 열지 않는다. 사용자가 회의를 요청했거나, 여러 관점의 교차 확인이 값을 하는 결정일 때만 연다.
