@@ -258,7 +258,7 @@ app.whenReady().then(async () => {
   try {
     enrichProcessPath();
 
-    // Store user config in OS userData (%APPDATA%/AICouncil) so app.asar stays read-only & clean
+    // Store user config in OS userData (%APPDATA%/ai-council) so app.asar stays read-only & clean
     process.env.AICOUNCIL_EMBEDDED = '1';
     process.env.AICOUNCIL_DATA_DIR = app.getPath('userData');
 

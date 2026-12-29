@@ -16,9 +16,31 @@
 https://github.com/eruminyu/AICouncil 받아서 AI 회의 스킬을 쓸 수 있게 설치해 줘
 ```
 
-에이전트가 저장소를 받아 `npm run setup` 을 실행하면 의존성 설치 → 빌드 → 스킬 설치 → 점검이 한 번에 끝나고, 그 컴퓨터에 있는 에이전트(Claude Code · Codex · Antigravity)가 읽는 곳마다 `ai-council` 스킬이 놓입니다. 그 뒤로는 **새 대화에서 "회의 열어 줘"** 라고 말하면 됩니다.
+스킬은 폴더 하나가 전부입니다. [`skills/ai-council/`](skills/ai-council) 안에 진행 순서를 적은 글(`SKILL.md`)과 회의 도구(`scripts/aicouncil.mjs`, 파일 하나)가 함께 들어 있어서, 이 폴더가 에이전트의 스킬 폴더에 놓이기만 하면 됩니다. **의존성 설치도 빌드도 없이 몇 초면 끝나고**, 그 뒤로는 **새 대화에서 "회의 열어 줘"** 라고 말하면 됩니다.
 
-직접 하려면 세 줄입니다.
+직접 하려면 두 줄입니다. 이 컴퓨터에 있는 에이전트(Claude Code · Codex · Antigravity)가 읽는 곳마다 한꺼번에 놓아 주고, 끝나면 받은 `AICouncil` 폴더는 지워도 됩니다.
+
+```powershell
+git clone --depth 1 https://github.com/eruminyu/AICouncil.git
+node AICouncil/scripts/setup.mjs --skill-only
+```
+
+- 주소만 붙여 넣으면 에이전트에 따라 저장소를 요약만 하거나 설치할지 되묻기도 합니다. 그때는 "설치해 줘"라고 답하면 됩니다.
+- 필요한 것: Git, [Node.js](https://nodejs.org/) 20 이상, 그리고 설치 · 로그인해 둔 AI CLI **2개 이상**(`claude` · `agy` · `codex` 중)
+- 다른 길로 받아도 됩니다. 스킬 설치 도구를 쓰신다면 `npx skills add eruminyu/AICouncil`, 손으로 하신다면 `skills/ai-council` 폴더를 에이전트의 스킬 폴더에 폴더째 복사합니다(Claude Code `~/.claude/skills/` · Codex `~/.agents/skills/` · Antigravity `~/.gemini/config/skills/`).
+- 회의 설정(참석자 · 모델 · 사회자)은 처음 쓸 때 홈 폴더의 `.aicouncil/config.json` 에 만들어집니다. 화면이 없는 방식이라, 바꾸려면 이 파일을 고칩니다.
+- 새 판으로 올릴 때는 같은 두 줄을 다시 실행하고, 지울 때는 `node AICouncil/scripts/setup.mjs --uninstall`(스킬과 연결만 지웁니다).
+- **에이전트라면** [AGENTS.md](AGENTS.md)를 읽어 주세요. 설치 방식을 고르는 법 · 결과를 전하는 법 · 하지 말아야 할 것이 적혀 있습니다.
+
+| 에이전트 | 스킬이 보이는 방식 | 회의를 부르는 말 |
+|---|---|---|
+| Claude Code | `~/.claude/skills/ai-council` (공용 폴더로 가는 연결) | "회의 열어 줘", "이 계획서 다른 AI들한테 검토시켜 줘" |
+| Codex | `~/.agents/skills/ai-council` 을 직접 읽음 | "ai-council 스킬로 회의 열어 줘"처럼 이름을 넣으면 확실합니다 |
+| Antigravity (AGY) | `~/.gemini/config/skills/ai-council` (공용 폴더로 가는 연결) | "회의 열어 줘" |
+
+### 화면 앱 · Orca 사이드바 패널까지 쓰려면 (전체 설치)
+
+소스로 화면 앱을 실행하거나 Orca 사이드바 패널을 쓰려면 저장소를 남겨 두고 설치합니다. 의존성 설치(약 180MB) → 빌드 → 스킬 설치 → 점검을 한 번에 하고, 몇 분 걸립니다.
 
 ```powershell
 git clone https://github.com/eruminyu/AICouncil.git
@@ -26,17 +48,8 @@ cd AICouncil
 npm run setup
 ```
 
-- 주소만 붙여 넣으면 에이전트에 따라 저장소를 요약만 하거나 설치할지 되묻기도 합니다. 그때는 "설치해 줘"라고 답하면 됩니다.
-- 필요한 것: Git, [Node.js](https://nodejs.org/) 20 이상, 그리고 설치 · 로그인해 둔 AI CLI **2개 이상**(`claude` · `agy` · `codex` 중)
-- 받은 폴더는 지우거나 옮기지 마세요. 스킬이 이 폴더 안의 회의 도구를 부릅니다. 옮겼다면 그 폴더에서 `npm run setup` 을 다시 실행하면 됩니다.
+- 이 방식에서는 스킬이 이 폴더에서 빌드한 회의 도구를 부르고, 화면 앱과 같은 설정(`data/config.json`)을 씁니다. 그래서 받은 폴더를 지우거나 옮기면 안 됩니다. 옮겼다면 그 폴더에서 `npm run setup` 을 다시 실행하면 됩니다.
 - 새 판으로 올릴 때는 `git pull` 후 `npm run setup`, 지울 때는 `npm run setup -- --uninstall`(스킬과 연결만 지웁니다).
-- **에이전트라면** [AGENTS.md](AGENTS.md)를 읽어 주세요. 받을 곳 · 결과를 전하는 법 · 하지 말아야 할 것이 적혀 있습니다.
-
-| 에이전트 | 스킬이 보이는 방식 | 회의를 부르는 말 |
-|---|---|---|
-| Claude Code | `~/.claude/skills/ai-council` (공용 폴더로 가는 연결) | "회의 열어 줘", "이 계획서 다른 AI들한테 검토시켜 줘" |
-| Codex | `~/.agents/skills/ai-council` 을 직접 읽음 | "ai-council 스킬로 회의 열어 줘"처럼 이름을 넣으면 확실합니다 |
-| Antigravity (AGY) | `~/.gemini/config/skills/ai-council` (공용 폴더로 가는 연결) | "회의 열어 줘" |
 
 ---
 
@@ -112,21 +125,24 @@ AICouncil은 PC에 설치된 로컬 AI CLI를 실행합니다. 사용하실 CLI�
 
 ### 명령줄에서 회의 열기
 
-소스로 받아 설치했다면 앱을 띄우지 않고도 회의를 열 수 있습니다. *(단독 실행 앱 `.exe`에는 명령줄 도구가 들어 있지 않습니다.)*
+앱을 띄우지 않고도 회의를 열 수 있습니다. *(단독 실행 앱 `.exe`에는 명령줄 도구가 들어 있지 않습니다.)*
 
 ```powershell
-npm run setup                              # 처음 한 번: 의존성 설치 · 빌드 · 스킬 설치 · 점검
+# 전체 설치를 했다면 (저장소 폴더에서)
 node dist/server/server/cli.js doctor      # Node · AI CLI · 설정 확인
 node dist/server/server/cli.js council start --kind review --agenda "이 계획서가 앞뒤가 맞는지 봐 주세요" --file docs/plan.md --project C:\내\프로젝트
 node dist/server/server/cli.js --help      # 전체 사용법
+
+# 스킬만 설치했다면 스킬 폴더의 회의 도구로 같은 명령을 씁니다
+node "$HOME/.agents/skills/ai-council/scripts/aicouncil.mjs" doctor
 ```
 
-- `bin\aicouncil.cmd`(PowerShell · CMD) · `bin/aicouncil`(Git Bash)로도 같은 명령을 쓸 수 있습니다.
-- 회의 기록은 앱과 같은 `.ai-council/` 폴더에 쌓이고, 모델 · 참석자 설정은 `<AICouncil 폴더>/data/config.json`을 따릅니다.
+- 전체 설치에서는 `bin\aicouncil.cmd`(PowerShell · CMD) · `bin/aicouncil`(Git Bash)로도 같은 명령을 쓸 수 있습니다.
+- 회의 기록은 앱과 같은 `.ai-council/` 폴더에 쌓입니다. 모델 · 참석자 설정은 전체 설치에서는 `<AICouncil 폴더>/data/config.json`, 스킬만 설치했을 때는 홈 폴더의 `.aicouncil/config.json` 을 따릅니다(`doctor` 가 어느 파일인지 알려 줍니다).
 
 ### Orca에서 쓰기
 
-Orca를 쓰신다면 대화에서 말로 회의를 열거나(위에서 설치한 스킬), 회의만 맡는 봇을 두거나, 사이드바 패널로 볼 수 있습니다. 봇을 어떤 모델로 만들지와 패널을 불러오는 방법은 **[integrations/orca/README.md](integrations/orca/README.md)** 를 참고하세요.
+Orca를 쓰신다면 대화에서 말로 회의를 열거나(위에서 설치한 스킬), 회의만 맡는 봇을 두거나, 사이드바 패널로 볼 수 있습니다. 패널은 전체 설치를 한 뒤 Orca 안의 대화 상대에게 "AI 회의 패널 켜 줘"라고 하면 됩니다(무엇을 허용하는지 보여 주고, 승인한다고 답해야 켭니다). 봇을 어떤 모델로 만들지와 패널의 자세한 내용은 **[integrations/orca/README.md](integrations/orca/README.md)** 를 참고하세요.
 
 ---
 
@@ -169,8 +185,9 @@ Orca를 쓰신다면 대화에서 말로 회의를 열거나(위에서 설치한
 
 - **배포 파일(`.exe`) 및 Git 저장소에는 개인 설정·대화 기록이 절대 포함되지 않습니다.**
 - **앱 개인 설정** (선택한 모델, 최근 폴더, 원격 접속 토큰):
-  - 단독 앱(`.exe`) 실행 시: `%APPDATA%\AICouncil\config.json` (트레이 메뉴 → `설정 폴더 열기`로 바로 확인 가능)
+  - 단독 앱(`.exe`) 실행 시: `%APPDATA%\ai-council\config.json` (트레이 메뉴 → `설정 폴더 열기`로 바로 확인 가능)
   - 소스 실행 시: `<AICouncil 폴더>/data/config.json` (`.gitignore` 제외)
+  - AI 회의 스킬만 설치했을 때: 홈 폴더의 `.aicouncil/config.json` (회의 설정만 들어 있습니다)
 - **세션 대화 · 기획서 · 인수인계서 · 롤백 스냅샷**:
   - 작업 중인 프로젝트 폴더 내부의 `.ai-council/` 폴더에만 저장됩니다. 이 폴더를 새로 만들 때 그 안에 `.gitignore`(`*`)를 함께 넣어, 기록이 프로젝트의 Git에 섞이지 않게 합니다. *(이전 버전에서 이미 만들어진 `.ai-council/` 폴더는 건드리지 않으므로, 그런 프로젝트는 `.gitignore`에 `.ai-council/` 추가를 권장합니다.)*
 
@@ -213,6 +230,7 @@ npm run build && npm start   # 프로덕션 웹 서버 (http://127.0.0.1:3847 + 
 ```
 - **Windows 원클릭 스크립트**: `start-council-app.bat` (Edge 앱 창) / `start-council.bat` / `start-council-remote.bat`
 - **Linux / macOS 스크립트**: `./start-council.sh` (`--local-only`로 로컬 전용, `--remote`로 전체 인터페이스 바인딩)
+- **회의 도구를 고쳤다면**: `server/` 나 `shared/` 를 고친 뒤에는 `npm run build:skill` 로 스킬 폴더의 회의 도구(`skills/ai-council/scripts/aicouncil.mjs`)를 다시 묶어 함께 커밋합니다. 스킬 폴더만 받아 가는 사람은 이 파일을 실행하기 때문입니다. 잊으면 `npm test` 가 알려 줍니다.
 
 ### Electron 단독 앱 직접 실행 & 패키징
 ```powershell
