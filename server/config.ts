@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AgentConfig, AgentId, AppConfig, CouncilDefaults, RolePreset } from '../shared/types.js';
@@ -25,10 +26,21 @@ function resolveAppRoot(): string {
 const APP_ROOT = resolveAppRoot();
 const LEGACY_CONFIG_PATH = path.join(APP_ROOT, 'dist', 'server', 'data', 'config.json');
 
+// 스킬 폴더에 넣는 묶음(skills/ai-council/scripts/aicouncil.mjs)에서는 빌드할 때 이 값이 '1'로 박힌다(scripts/build-skill.mjs).
+// 묶음은 저장소 없이 스킬 폴더만 복사된 곳에서 돌기 때문에, 저장소 폴더를 기준으로 설정 위치를 잡을 수 없다.
+// 위로 올라가며 package.json 을 찾는 방식은 거기서 엉뚱한 폴더(홈 폴더나 사용자의 프로젝트)를 집을 수 있다.
+const BUNDLED = process.env.AICOUNCIL_BUNDLED === '1';
+
+/** 묶음이 설정을 두는 곳. 스킬 폴더 안에 두면 스킬을 새로 받을 때 설정이 지워지므로 홈 폴더 아래에 둔다. */
+export const STANDALONE_DATA_DIR_NAME = '.aicouncil';
+
 export function getDataDir(): string {
   const envDir = (process.env.AICOUNCIL_DATA_DIR || '').trim();
   if (envDir) {
     return path.resolve(envDir);
+  }
+  if (BUNDLED) {
+    return path.join(os.homedir(), STANDALONE_DATA_DIR_NAME);
   }
   return path.join(APP_ROOT, 'data');
 }
@@ -192,7 +204,8 @@ export async function loadConfig(): Promise<AppConfig> {
   await fs.mkdir(dataDir, { recursive: true });
 
   // Migrate legacy dist/server/data/config.json if present and root data/config.json is missing
-  if (!process.env.AICOUNCIL_DATA_DIR && !fsSync.existsSync(configPath) && fsSync.existsSync(LEGACY_CONFIG_PATH)) {
+  // (묶음에는 옮겨 올 옛 설정이 없다. 거기서는 APP_ROOT 가 저장소가 아니라서 남의 파일을 집을 수 있다.)
+  if (!BUNDLED && !process.env.AICOUNCIL_DATA_DIR && !fsSync.existsSync(configPath) && fsSync.existsSync(LEGACY_CONFIG_PATH)) {
     try {
       await fs.copyFile(LEGACY_CONFIG_PATH, configPath);
     } catch {
