@@ -1,0 +1,30 @@
+import { defineCheck } from 'orca/testing'
+import type { CouncilDetail, CouncilListItem, Failure } from './protocol'
+import { DONE, FAILED, LIST, PROJECT, RUNNING, WAITING } from './sample'
+
+// 화면 점검이 실제 회의 도구를 부르지 않도록 워커에 닿는 요청을 모두 표본으로 바꾼다.
+function scene(councils: CouncilListItem[], failure?: Failure) {
+  return {
+    requests: {
+      'project.current': () => ({ ok: true as const, project: PROJECT }),
+      'council.list': () => failure ?? { ok: true as const, councils },
+      'council.show': ({ sessionId }: { sessionId: string }) => ({
+        ok: true as const,
+        detail: [WAITING, DONE, FAILED].find((item) => item.status.sessionId === sessionId) as CouncilDetail
+      }),
+      'council.stamps': ({ files }: { files: string[] }) => ({ stamps: files.map(() => 1) })
+    }
+  }
+}
+
+export default defineCheck({
+  list: scene(LIST),
+  running: scene([{ ...LIST[0], ...RUNNING.status, running: true }]),
+  empty: scene([]),
+  'cli-missing': scene([], {
+    ok: false,
+    reason: 'cli_missing',
+    message: '회의를 돌리는 도구(AICouncil)를 찾지 못했습니다.'
+  }),
+  'no-workspace': {}
+})
