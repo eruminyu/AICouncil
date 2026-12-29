@@ -8,6 +8,9 @@
   "bin": {
     "aicouncil": "dist/server/server/cli.js"
   },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "concurrently -k -n server,web -c cyan,magenta \"npm run dev:server\" \"npm run dev:web\"",
     "dev:server": "tsx watch server/index.ts",
@@ -19,7 +22,8 @@
     "start": "node dist/server/server/index.js",
     "start:remote": "node dist/server/server/index.js --remote",
     "council": "node dist/server/server/cli.js",
-    "test": "tsx --test server/engine/councilRules.test.ts server/engine/council.test.ts server/report/councilReport.test.ts server/cli.test.ts",
+    "setup": "node scripts/setup.mjs",
+    "test": "tsx --test server/engine/councilRules.test.ts server/engine/council.test.ts server/report/councilReport.test.ts server/cli.test.ts scripts/install-skill.test.mjs",
     "electron:start": "npm run build && electron .",
     "dist:win": "npm run build && electron-builder --win portable",
     "dist:win:setup": "npm run build && electron-builder --win nsis",

@@ -14,18 +14,57 @@ description: >-
 당신은 참석자가 아니라 **회의를 열고, 확인 지점마다 사용자에게 결과를 보여 주는 진행 담당**이다.
 누가 무엇을 말했고 무엇이 정해졌는지는 도구가 만든다. 당신의 의견을 섞거나 결과를 고쳐 쓰지 않는다.
 
+<!-- aicouncil:setup:start -->
+## 먼저 확인 — 이 컴퓨터에 설치되어 있는가
+
+아래 명령들에 `<AICouncil 폴더>` 라는 글자가 그대로 보인다면, 스킬 글만 복사되어 왔고 회의 도구는 아직 이 컴퓨터에 맞춰 설치되지 않은 상태다. 회의를 열기 전에 한 번만 다음을 한다.
+
+1. 이미 받아 둔 AICouncil이 있는지 본다. 홈 폴더의 `.agents/skills/ai-council/.installed-by-aicouncil.json` 파일이 있으면 그 안의 `source` 가 AICouncil 폴더다. 있으면 3번으로 간다.
+2. 없으면 사용자에게 "AICouncil을 받아 설치하겠다"고 알리고 저장소를 받는다. 받을 곳은 사용자가 정한 곳, 말이 없으면 홈 폴더 아래 `AICouncil` 이다. 임시 폴더에는 받지 않는다(이 스킬이 그 폴더의 도구를 계속 부른다).
+   ```
+   git clone https://github.com/eruminyu/AICouncil.git "<받을 곳>"
+   ```
+3. 그 폴더에서 설치한다. Node.js 20 이상이 필요하고 몇 분 걸릴 수 있다.
+   ```
+   npm run setup
+   ```
+   의존성 설치 · 빌드 · 스킬 설치 · 점검을 차례로 하고, 이 글을 실제 경로가 채워진 판으로 바꿔 놓는다. 끝에 나오는 요약(쓸 수 있는 AI, 모자란 것)을 사용자에게 전한다.
+4. 바뀐 글은 새 대화부터 읽힌다. 지금 대화에서 바로 이어 가려면 아래 명령의 `<AICouncil 폴더>` 자리에 방금 설치한 폴더의 경로를 넣어 쓴다.
+
+자세한 설치 안내는 저장소의 `AGENTS.md` 에 있다.
+<!-- aicouncil:setup:end -->
+
 ## 명령
 
 모든 명령은 아래로 시작한다. `--json` 을 붙이면 결과가 JSON 한 덩어리로 나온다(진행 로그는 표준 오류).
 
 ```
-{{AICOUNCIL_CLI}} <명령> ...
+node "<AICouncil 폴더>/dist/server/server/cli.js" <명령> ...
 ```
 
 끝난 뒤의 상태 코드: `0` 정상 · `1` 실패 · `2` 명령을 잘못 씀 · `3` 기다리는 시간이 다 됨(같은 명령을 다시 실행하면 이어서 기다린다).
-전체 사용법은 `{{AICOUNCIL_CLI}} --help` 로 볼 수 있다.
+전체 사용법은 `node "<AICouncil 폴더>/dist/server/server/cli.js" --help` 로 볼 수 있다.
 
-아래 명령에서 `<id>` 는 회의를 시작할 때 받은 `sessionId`, `<프로젝트>` 는 사용자가 작업 중인 프로젝트의 최상위 폴더다.
+아래 명령에서 `<id>` 는 회의를 시작할 때 받은 `sessionId`, `<프로젝트>` 는 사용자가 작업 중인 프로젝트의 최상위 폴더다. 어느 프로젝트의 회의인지 알 수 없으면(프로젝트 폴더에서 열린 대화가 아니면) 사용자에게 묻는다.
+
+기다리는 명령(`council wait`)은 `--timeout-sec` 에 적은 시간만큼 붙잡혀 있다. 명령 실행 도구에 제한 시간을 정할 수 있으면 그보다 20초 넉넉하게 잡는다. 도구가 더 짧게 끊는 환경이면 `--timeout-sec` 를 그보다 작게 줄여 여러 번 부른다.
+
+### 회의를 띄우는 방식: `--detach` 와 `--hold`
+
+회의는 몇 분이 걸린다. 그래서 회의를 띄우는 명령(`start` · `continue` · `revise`)은 띄워 놓고 결과를 바로 주고, 그 뒤는 `wait` 로 나눠 기다린다. 띄우는 방식은 둘이고 **당신이 쓰는 명령 실행 도구에 따라 고른다.** 아래 진행 순서의 예시는 `--detach` 로 적혀 있다.
+
+| 방식 | 동작 | 쓰는 곳 |
+|---|---|---|
+| `--detach` | 회의를 돌리는 프로그램을 따로 떼어 놓고, 명령은 바로 끝난다. | Claude Code · Codex. 그 밖의 환경에서도 먼저 이것으로 해 본다. |
+| `--hold` | 결과는 바로 출력하지만, 명령은 회의가 멈출 때(확인 대기 · 완료 · 오류)까지 끝나지 않는다. | **Antigravity(AGY).** 명령이 끝나는 순간 그 명령이 띄운 프로그램까지 함께 끝내기 때문에, `--detach` 로 띄운 회의가 몇 초 만에 죽는다. |
+
+당신이 Antigravity(AGY)라면 처음부터 아래 예시의 `--detach` 를 모두 `--hold` 로 바꿔 쓴다. `--hold` 를 쓸 때는:
+
+- 그 명령을 **끝나기를 기다리지 않게** 실행한다. 실행 도구의 백그라운드 기능을 쓴다(Antigravity: `run_command` 의 `WaitMsBeforeAsync` 를 `5000` 으로 둔다. 5초 뒤 백그라운드 작업으로 넘어가고, 그때 돌려받는 출력에 결과 JSON이 들어 있다).
+- 결과 JSON을 받지 못했으면 `council list --project "<프로젝트>" --json` 의 맨 위 회의가 방금 띄운 것이다.
+- 띄워 둔 명령은 건드리지 않는다(끝내면 회의도 멈춘다). 진행 상황은 아래 순서대로 `wait` 로 본다.
+
+`wait` · `status` 결과에 `runnerLost: true` 가 있으면 회의를 돌리던 프로그램이 사라진 것이다. `--detach` 가 통하지 않는 환경이라는 뜻이므로, 사용자에게 묻지 않고 결과의 `hint` 에 적힌 대로 `--hold` 로 다시 띄운 뒤 이 대화에서는 계속 `--hold` 를 쓴다. `--hold` 로 띄웠는데도 그러면 사용자에게 알린다.
 
 ## 진행 순서
 
@@ -47,7 +86,7 @@ description: >-
 먼저 사용자에게 **어떤 종류의 회의를 어떤 안건으로 여는지 한 줄로 알린다.** 답을 기다리지 않고 바로 시작한다.
 
 ```
-{{AICOUNCIL_CLI}} council start --kind <review|discuss> --title "<짧은 제목>" --agenda-file "<안건 파일>" --file <문서 경로> --project "<프로젝트>" --detach --json
+node "<AICouncil 폴더>/dist/server/server/cli.js" council start --kind <review|discuss> --title "<짧은 제목>" --agenda-file "<안건 파일>" --file <문서 경로> --project "<프로젝트>" --detach --json
 ```
 
 - `--title` 은 안건을 스무 자 안팎으로 줄인 이름이다. 회의 목록과 문서 제목에 쓰인다(예: "자동 저장 시점 정하기").
@@ -59,13 +98,13 @@ description: >-
 ### 3. 확인 지점 ① 초기 플랜 — 여기서 반드시 멈춘다
 
 ```
-{{AICOUNCIL_CLI}} council wait --session <id> --until brief --timeout-sec 100 --project "<프로젝트>" --json
+node "<AICouncil 폴더>/dist/server/server/cli.js" council wait --session <id> --until brief --timeout-sec 100 --project "<프로젝트>" --json
 ```
 
 상태 코드가 `3` 이면 같은 명령을 다시 실행한다. `phase` 가 `awaiting_brief` 가 되면 사회자가 쓴 목적서(무엇을 다루고 무엇을 다루지 않을지 적은 한 장짜리 문서)가 준비된 것이다. 내용을 읽는다.
 
 ```
-{{AICOUNCIL_CLI}} council show --session <id> --part brief --project "<프로젝트>" --json
+node "<AICouncil 폴더>/dist/server/server/cli.js" council show --session <id> --part brief --project "<프로젝트>" --json
 ```
 
 사용자에게 보여 줄 것:
@@ -79,9 +118,9 @@ description: >-
 사용자의 답에 따라:
 
 ```
-승인      {{AICOUNCIL_CLI}} council continue --session <id> --project "<프로젝트>" --detach --json
-고치기    {{AICOUNCIL_CLI}} council revise --session <id> --note-file "<고칠 내용 파일>" --project "<프로젝트>" --detach --json
-그만두기  {{AICOUNCIL_CLI}} council abort --session <id> --project "<프로젝트>" --json
+승인      node "<AICouncil 폴더>/dist/server/server/cli.js" council continue --session <id> --project "<프로젝트>" --detach --json
+고치기    node "<AICouncil 폴더>/dist/server/server/cli.js" council revise --session <id> --note-file "<고칠 내용 파일>" --project "<프로젝트>" --detach --json
+그만두기  node "<AICouncil 폴더>/dist/server/server/cli.js" council abort --session <id> --project "<프로젝트>" --json
 ```
 
 - 승인하면서 보탤 말이 있으면 `continue` 에 `--note-file "<파일>"` 을 붙인다.
@@ -90,8 +129,8 @@ description: >-
 ### 4. 확인 지점 ② 중간 요약 — 알리고 계속 간다
 
 ```
-{{AICOUNCIL_CLI}} council wait --session <id> --until midpoint --timeout-sec 100 --project "<프로젝트>" --json
-{{AICOUNCIL_CLI}} council show --session <id> --part midpoint --project "<프로젝트>" --json
+node "<AICouncil 폴더>/dist/server/server/cli.js" council wait --session <id> --until midpoint --timeout-sec 100 --project "<프로젝트>" --json
+node "<AICouncil 폴더>/dist/server/server/cli.js" council show --session <id> --part midpoint --project "<프로젝트>" --json
 ```
 
 참석자들이 각자 의견을 냈고 사회자가 겹치는 것을 합쳐 목록으로 만든 시점이다. 문서(`--checkpoint midpoint`)와 함께, `midSummary.plainSummary` 와 쟁점 목록(`issues` 의 제목 · 상태)을 두세 줄로 알린다. 3번을 건너뛰었다면 목적서 문서(`--checkpoint plan`)도 여기서 함께 보여 준다.
@@ -103,8 +142,8 @@ description: >-
 ### 5. 확인 지점 ③ 최종 요약
 
 ```
-{{AICOUNCIL_CLI}} council wait --session <id> --until done --timeout-sec 100 --project "<프로젝트>" --json
-{{AICOUNCIL_CLI}} council show --session <id> --part final --project "<프로젝트>" --json
+node "<AICouncil 폴더>/dist/server/server/cli.js" council wait --session <id> --until done --timeout-sec 100 --project "<프로젝트>" --json
+node "<AICouncil 폴더>/dist/server/server/cli.js" council show --session <id> --part final --project "<프로젝트>" --json
 ```
 
 `phase` 가 `done` 이면 결과의 `final` 을 읽어 다음을 전한다.
@@ -123,7 +162,7 @@ description: >-
 Orca 대화 안이라면(`ORCA_CHAT_SCRATCH_DIR` 이 있음):
 
 ```
-{{AICOUNCIL_CLI}} council report --session <id> --variant embed --checkpoint <plan|midpoint|final> --project "<프로젝트>" --json
+node "<AICouncil 폴더>/dist/server/server/cli.js" council report --session <id> --variant embed --checkpoint <plan|midpoint|final> --project "<프로젝트>" --json
 ```
 
 결과의 `directive` 값(`::orca-visual{...}`)을 답의 한 줄에 그대로, 코드 블록 밖에 쓴다. 그러면 문서가 대화 안에 그려진다.
@@ -146,10 +185,11 @@ Orca 밖이라면 `council status --session <id> --project "<프로젝트>" --js
 |---|---|
 | 상태 코드 `3`, `timedOut: true` | 고장이 아니다. 같은 `wait` 를 다시 실행한다. |
 | `ok: false` 와 `busy: true` | 그 회의가 이미 진행 중이다. `wait` 로 기다린다. |
-| `phase` 가 `error` | `error` 의 내용을 사용자에게 그대로 전한다. 같은 단계부터 다시 하려면 3번의 승인 명령(`council continue`)을 쓴다. |
+| `runnerLost: true` | 고장이 아니라 띄우는 방식이 이 환경과 맞지 않은 것이다. 위 "회의를 띄우는 방식"대로 `--hold` 로 다시 띄운다. |
+| `phase` 가 `error` (그 밖의 경우) | `error` 의 내용을 사용자에게 그대로 전한다. 같은 단계부터 다시 하려면 3번의 승인 명령(`council continue`)을 쓴다. |
 | `phase` 가 `aborted` | 멈춘 회의다. 같은 목적서로 다시 하려면 `council continue`. |
-| 명령 자체가 실행되지 않음 | `{{AICOUNCIL_CLI}} doctor --json` 으로 Node · 설치된 AI CLI · 설정을 확인한다. `cli.js` 가 없다면 `{{AICOUNCIL_HOME}}` 에서 `npm run build` 가 필요하다. |
-| 참석자가 2명 미만이라는 오류 | AICouncil 설정에서 AI CLI를 2개 이상 켜야 한다고 알린다. |
+| 명령 자체가 실행되지 않음 | `node "<AICouncil 폴더>/dist/server/server/cli.js" doctor --json` 으로 Node · 설치된 AI CLI · 설정을 확인한다. `cli.js` 가 없다면 AICouncil 폴더가 옮겨졌거나 빌드되지 않은 것이다. `<AICouncil 폴더>` 에서 `npm run setup` 을 다시 실행한다. 폴더가 아예 없으면 사용자에게 알리고 다시 받는다: `git clone https://github.com/eruminyu/AICouncil.git` → 그 폴더에서 `npm run setup`. |
+| 참석자가 2명 이상이어야 한다는 오류 | `doctor --json` 으로 어느 AI CLI가 설치되지 않았거나 설정에서 꺼져 있는지 확인해 알린다. 회의에는 설치되어 있고 켜진 AI CLI가 2개 이상 필요하다. |
 | `show --part` 결과의 한글이 깨져 보임 | 같은 명령에 `--ascii` 를 붙여 다시 실행한다(한글이 `\uXXXX` 로 나온다). |
 
 ## 사용량
