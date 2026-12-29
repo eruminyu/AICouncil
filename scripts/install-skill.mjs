@@ -1,10 +1,14 @@
 #!/usr/bin/env node
 // AI 회의 스킬을 이 컴퓨터의 에이전트들이 읽는 곳에 놓는다.
 //
-// 원본(skills/ai-council/SKILL.md)은 어느 컴퓨터에서도 읽을 수 있게 경로 자리에 `<AICouncil 폴더>` 라고만 적혀 있고,
-// "아직 설치되지 않았다면 이렇게 하라"는 안내 블록을 달고 있다. 스킬 폴더만 복사해 가는 설치 도구를 거쳐도
-// 에이전트가 스스로 저장소를 받아 이 스크립트를 돌리게 하려는 것이다. 설치할 때 그 블록을 떼고 자리를 실제 경로로 채운다.
-// 저장소를 옮겼으면 다시 실행하면 된다.
+// 원본(skills/ai-council/)은 폴더만 복사해 가도 쓸 수 있게 되어 있다. 회의 도구를 파일 하나로 묶은 것
+// (scripts/aicouncil.mjs)이 함께 들어 있고, 글에는 경로 자리에 `<스킬 폴더>` 라고만 적혀 있다.
+// 이 스크립트는 그 자리를 실제 경로로 채워 준다. 에이전트가 "이 글이 있는 폴더"를 스스로 알아내지 않아도 되게 하려는 것이다.
+// 놓는 방식은 둘이다.
+//  - 저장소 방식(기본): 이 저장소에서 빌드한 회의 도구(dist/)를 가리킨다. 화면이 있는 앱과 같은 설정(data/)을 쓴다.
+//    저장소를 옮겼으면 다시 실행해야 한다.
+//  - 스킬만(--skill-only): 묶은 회의 도구를 스킬 폴더에 복사하고 그것을 가리킨다. 의존성 설치도 빌드도 필요 없고,
+//    받은 저장소는 지워도 된다. 설정은 홈 폴더의 .aicouncil 에 둔다.
 //
 // 에이전트마다 스킬을 읽는 곳이 달라서, 스킬은 공용 폴더에 한 벌만 두고 나머지는 그 폴더로 가는 연결을 건다.
 // 복사본을 여러 벌 두면 저장소를 옮기거나 고친 뒤 한쪽만 낡기 때문이다(연결을 만들 수 없을 때만 복사한다).
@@ -26,13 +30,19 @@ const SKILL_FILE = 'SKILL.md';
 const MARKER = '.installed-by-aicouncil.json';
 const SETUP_BLOCK_START = '<!-- aicouncil:setup:start -->';
 const SETUP_BLOCK = /<!-- aicouncil:setup:start -->[\s\S]*?<!-- aicouncil:setup:end -->\n*/;
-const HOME_TOKEN = '<AICouncil 폴더>';
+const SKILL_DIR_TOKEN = '<스킬 폴더>';
+const BUNDLE_DIR = 'scripts';
+const BUNDLE_FILE = 'aicouncil.mjs';
+// 원본에서 회의 도구를 가리키는 자리. 설치할 때 이 글자 전체를 실제 파일 경로로 바꾼다.
+const CLI_TOKEN = `${SKILL_DIR_TOKEN}/${BUNDLE_DIR}/${BUNDLE_FILE}`;
 const AGENT_IDS = ['claude', 'codex', 'agy'];
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(here, '..');
 export const TEMPLATE_PATH = path.join(REPO_ROOT, 'skills', SKILL_NAME, SKILL_FILE);
 export const CLI_PATH = path.join(REPO_ROOT, 'dist', 'server', 'server', 'cli.js');
+/** 저장소에 커밋해 둔, 묶은 회의 도구. scripts/build-skill.mjs 가 만든다. */
+export const BUNDLE_PATH = path.join(REPO_ROOT, 'skills', SKILL_NAME, BUNDLE_DIR, BUNDLE_FILE);
 
 export const slash = (value) => value.replace(/\\/g, '/');
 
@@ -45,6 +55,7 @@ function usage() {
     '  node scripts/install-skill.mjs --uninstall [--dry-run] [--json]',
     '',
     '선택 항목',
+    '  --skill-only         묶은 회의 도구를 스킬 폴더에 복사해 그것만으로 돌게 합니다(의존성 설치 · 빌드 불필요, 받은 저장소는 지워도 됨).',
     '  --agents <목록>      스킬을 맞춰 놓을 에이전트. auto(기본: 이 컴퓨터에서 찾은 것) | all | none | claude,codex,agy',
     '  --also <폴더>        다른 에이전트의 스킬 폴더에도 놓습니다(여러 번 쓸 수 있음). 예: --also ~/.cursor/skills',
     '  --copy               연결 대신 복사본을 둡니다(연결을 따라가지 못하는 도구용).',
@@ -68,7 +79,7 @@ function parseArgs(argv) {
       if (arg === '--also') also.push(value);
       else values[arg.slice(2)] = value;
       i += 1;
-    } else if (['--copy', '--dry-run', '--force', '--json', '--uninstall', '--help', '-h'].includes(arg)) {
+    } else if (['--copy', '--dry-run', '--force', '--json', '--uninstall', '--skill-only', '--help', '-h'].includes(arg)) {
       flags.add(arg);
     } else {
       throw new Error(`알 수 없는 항목입니다: ${arg}`);
@@ -87,6 +98,7 @@ export function optionsFromArgs(argv) {
     dryRun: flags.has('--dry-run'),
     force: flags.has('--force'),
     copy: flags.has('--copy'),
+    skillOnly: flags.has('--skill-only'),
     agents: values.agents,
     also,
     skillsDir: values['skills-dir'],
@@ -179,9 +191,20 @@ function isOurs(dir) {
   }
 }
 
+/** 스킬 폴더에 복사해 둔 회의 도구를 지운다. scripts 폴더는 비었을 때만 지운다. */
+function removeBundle(dir) {
+  fs.rmSync(path.join(dir, BUNDLE_DIR, BUNDLE_FILE), { force: true });
+  try {
+    fs.rmdirSync(path.join(dir, BUNDLE_DIR));
+  } catch {
+    // 다른 파일이 남아 있거나 폴더가 없다.
+  }
+}
+
 /** 우리가 쓴 파일만 지우고, 폴더는 비었을 때만 지운다. 폴더가 사라졌으면 true. */
 function removeOurFiles(dir) {
   for (const file of [SKILL_FILE, MARKER]) fs.rmSync(path.join(dir, file), { force: true });
+  removeBundle(dir);
   try {
     fs.rmdirSync(dir);
     return true;
@@ -192,12 +215,14 @@ function removeOurFiles(dir) {
 
 // ── 스킬 글 만들기 ───────────────────────────────────────────────────────────
 
-/** 원본에서 "아직 설치되지 않았다면" 블록을 떼고 경로 자리를 채운다. */
-export function renderSkill(template, repoRoot = REPO_ROOT) {
-  const home = slash(repoRoot);
+/** 원본에서 "명령의 경로" 안내 블록을 떼고, 회의 도구를 가리키는 자리를 실제 파일 경로로 채운다. */
+export function renderSkill(template, cliPath = CLI_PATH) {
+  const cli = slash(cliPath);
   // 바꿀 글을 함수로 넘긴다 — 문자열로 넘기면 경로에 든 `$` 가 치환 기호로 읽힌다.
-  const body = template.replace(/\r\n/g, '\n').replace(SETUP_BLOCK, '').replaceAll(HOME_TOKEN, () => home);
-  if (body.includes('aicouncil:setup:')) throw new Error('스킬 원본의 설치 안내 블록이 짝이 맞지 않습니다.');
+  const body = template.replace(/\r\n/g, '\n').replace(SETUP_BLOCK, '').replaceAll(CLI_TOKEN, () => cli);
+  if (body.includes('aicouncil:setup:')) throw new Error('스킬 원본의 안내 블록이 짝이 맞지 않습니다.');
+  // 블록 밖에 다른 모양의 자리가 남아 있으면 설치된 글에 채워지지 않은 경로가 섞인다.
+  if (body.includes(SKILL_DIR_TOKEN)) throw new Error(`스킬 원본에 채우지 못한 경로 자리(${SKILL_DIR_TOKEN})가 남아 있습니다.`);
   return body;
 }
 
@@ -332,22 +357,50 @@ export function installSkill(options = {}) {
   const { home, targetDir, skillsDir, sharedDir, table } = ctx;
   const dryRun = Boolean(options.dryRun);
   const force = Boolean(options.force);
+  const skillOnly = Boolean(options.skillOnly);
   const repoRoot = options.repoRoot ?? REPO_ROOT;
-  const cliPath = path.join(repoRoot, 'dist', 'server', 'server', 'cli.js');
+  const templatePath = options.templatePath ?? TEMPLATE_PATH;
+  const bundleSource = options.bundlePath ?? path.join(repoRoot, 'skills', SKILL_NAME, BUNDLE_DIR, BUNDLE_FILE);
+  const installedBundle = path.join(targetDir, BUNDLE_DIR, BUNDLE_FILE);
+  // 스킬만 설치할 때는 스킬 폴더에 복사한 묶음을, 아니면 이 저장소에서 빌드한 도구를 가리킨다.
+  const cliPath = skillOnly ? installedBundle : path.join(repoRoot, 'dist', 'server', 'server', 'cli.js');
   const warnings = [];
 
-  if (!fs.existsSync(cliPath)) {
-    throw new Error(`회의 도구가 아직 빌드되지 않았습니다: ${cliPath}\n${repoRoot} 에서 "npm run setup"(또는 "npm run build")을 먼저 실행해 주세요.`);
+  if (skillOnly) {
+    if (!fs.existsSync(bundleSource)) {
+      throw new Error(`묶은 회의 도구가 없습니다: ${bundleSource}\n저장소를 다시 받아 주세요. 소스를 고치는 중이라면 "npm run build:skill" 로 다시 만듭니다.`);
+    }
+  } else if (!fs.existsSync(cliPath)) {
+    throw new Error(
+      `회의 도구가 아직 빌드되지 않았습니다: ${cliPath}\n${repoRoot} 에서 "npm run setup"(또는 "npm run build")을 먼저 실행해 주세요. 빌드 없이 스킬만 쓰려면 --skill-only 를 붙입니다.`
+    );
   }
   const wanted = pickAgents(table, options.agents);
 
   const existing = kindOf(targetDir);
+  // 원본 폴더에 대고 설치하면 경로가 채워진 글이 원본을 덮어쓴다.
+  // (자리가 연결이면 아래에서 연결을 떼고 진짜 폴더를 새로 만들므로 원본에 쓰이지 않는다.)
+  if (existing !== 'link' && sameLocation(realLocation(targetDir), realLocation(path.dirname(templatePath)))) {
+    throw new Error(`스킬 원본이 있는 폴더에는 설치할 수 없습니다: ${targetDir}\n--skills-dir 에 다른 폴더를 적어 주세요.`);
+  }
   if (existing !== 'none' && !isOurs(targetDir) && !force) {
     throw new Error(`같은 이름의 스킬이 이미 있고 AICouncil이 놓은 것이 아닙니다: ${targetDir}\n내용을 확인한 뒤 덮어써도 되면 --force 를 붙여 다시 실행해 주세요.`);
   }
 
-  const body = renderSkill(fs.readFileSync(options.templatePath ?? TEMPLATE_PATH, 'utf8'), repoRoot);
-  const markerBase = { source: slash(repoRoot), cli: slash(cliPath), installedAt: new Date().toISOString() };
+  const mode = skillOnly ? 'skill-only' : 'repo';
+  // 방식이 바뀌면 회의 설정을 읽는 곳도 바뀐다. 모르고 지나가면 "모델 설정이 왜 달라졌지"가 된다.
+  // (표식에 방식이 적혀 있지 않으면 이 구분이 생기기 전에 설치한 것이고, 그때는 저장소 방식뿐이었다.)
+  const prior = readMarker(targetDir);
+  const priorMode = prior ? (prior.mode ?? 'repo') : null;
+  if (priorMode && priorMode !== mode) {
+    warnings.push(
+      skillOnly
+        ? `설치 방식이 바뀌었습니다(저장소 방식 → 스킬만). 회의 설정은 이제 저장소의 data 폴더가 아니라 홈 폴더의 .aicouncil 에서 읽습니다.`
+        : `설치 방식이 바뀌었습니다(스킬만 → 저장소 방식). 회의 설정은 이제 홈 폴더의 .aicouncil 이 아니라 저장소의 data 폴더에서 읽습니다.`
+    );
+  }
+  const body = renderSkill(fs.readFileSync(templatePath, 'utf8'), cliPath);
+  const markerBase = { source: slash(repoRoot), cli: slash(cliPath), mode, installedAt: new Date().toISOString() };
   const run = { targetDir, body, markerBase, dryRun, force, copy: Boolean(options.copy) };
 
   let previous = null;
@@ -356,11 +409,28 @@ export function installSkill(options = {}) {
   } catch {
     // 처음 설치
   }
+  let bundleChanged = false;
+  let bundle = null;
+  if (skillOnly) {
+    bundle = fs.readFileSync(bundleSource);
+    try {
+      bundleChanged = !fs.readFileSync(installedBundle).equals(bundle);
+    } catch {
+      bundleChanged = true;
+    }
+  }
   if (!dryRun) {
     // 공용 폴더의 자리가 다른 곳으로 가는 연결이면(다른 설치 도구가 걸어 둔 것) 떼고 진짜 폴더로 만든다.
     if (existing === 'link') removeLink(targetDir);
     fs.mkdirSync(targetDir, { recursive: true });
     fs.writeFileSync(path.join(targetDir, SKILL_FILE), body, 'utf8');
+    if (bundle) {
+      fs.mkdirSync(path.dirname(installedBundle), { recursive: true });
+      fs.writeFileSync(installedBundle, bundle);
+    } else {
+      // 스킬만 설치했던 자리라면 복사해 둔 회의 도구가 남아 있다. 이제 글이 가리키는 곳이 아니므로 낡은 채로 두지 않는다.
+      removeBundle(targetDir);
+    }
   }
 
   // 공용 폴더가 기본 위치일 때만 "직접 읽는다"고 말할 수 있다.
@@ -429,10 +499,11 @@ export function installSkill(options = {}) {
     action: 'install',
     dryRun,
     home: slash(home),
+    mode,
     source: slash(repoRoot),
     cli: slash(cliPath),
     command: `node "${slash(cliPath)}"`,
-    skill: { name: SKILL_NAME, path: slash(targetDir), changed: previous !== body },
+    skill: { name: SKILL_NAME, path: slash(targetDir), changed: previous !== body || bundleChanged },
     agents,
     also,
     warnings,
@@ -483,7 +554,7 @@ export function uninstallSkill(options = {}) {
     }
   }
 
-  return { ok: true, action: 'uninstall', dryRun, removed, kept };
+  return { ok: true, action: 'uninstall', dryRun, mode: marker?.mode ?? null, removed, kept };
 }
 
 // ── 출력 ─────────────────────────────────────────────────────────────────────
@@ -500,6 +571,9 @@ export function describeInstall(result) {
     `${pre}스킬을 놓았습니다: ${result.skill.path}${result.skill.changed ? '' : ' (바뀐 것 없음)'}`,
     `${pre}  회의 도구: ${result.command}`,
   ];
+  if (result.mode === 'skill-only') {
+    lines.push(`${pre}  회의 도구를 스킬 폴더에 복사해 두었습니다. 이 스킬은 받은 저장소(${result.source}) 없이도 동작합니다.`);
+  }
   for (const agent of result.agents) {
     const mark = agent.status === 'ready' ? '✓' : agent.status === 'blocked' ? '!' : '–';
     lines.push(`${pre}  ${mark} ${agent.label}: ${agent.note}`);

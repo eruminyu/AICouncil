@@ -6,7 +6,7 @@ import { DONE, FAILED, LIST, PROJECT, RUNNING, WAITING } from './sample'
 function scene(councils: CouncilListItem[], failure?: Failure) {
   return {
     requests: {
-      'project.current': () => ({ ok: true as const, project: PROJECT }),
+      'project.current': () => ({ ok: true as const, key: 'demo', project: PROJECT, choices: [PROJECT] }),
       'council.list': () => failure ?? { ok: true as const, councils },
       'council.show': ({ sessionId }: { sessionId: string }) => ({
         ok: true as const,
@@ -26,5 +26,16 @@ export default defineCheck({
     reason: 'cli_missing',
     message: '회의를 돌리는 도구(AICouncil)를 찾지 못했습니다.'
   }),
+  // 봇 대화처럼 프로젝트와 이어지지 않은 화면: 고를 프로젝트를 보여 준다.
+  'pick-project': {
+    requests: {
+      'project.current': () => ({
+        ok: true as const,
+        key: 'folder:bot',
+        reason: '지금 보고 있는 화면이 어느 프로젝트의 것인지 Orca가 알려 주지 않습니다(봇 대화 등).',
+        choices: [PROJECT, { path: 'C:/work/other', name: '다른 프로젝트 · main' }]
+      })
+    }
+  },
   'no-workspace': {}
 })

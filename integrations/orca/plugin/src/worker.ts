@@ -11,6 +11,7 @@ import type {
   CouncilDetail,
   CouncilIssue,
   CouncilListItem,
+  Place,
   Project,
   Result
 } from './protocol'
@@ -38,19 +39,64 @@ type ShowAnswer = Pick<CouncilDetail, 'status' | 'updatedAt' | 'stepIndex' | 'la
   }
 }
 
-async function currentProject(orca: OrcaWorkerApi): Promise<Result<{ project: Project }>> {
-  const context = await orca.host.call('workspace.readContext')
-  if (!context?.workspaceId) {
-    return failure('no_workspace', '열려 있는 프로젝트가 없습니다. 왼쪽 목록에서 프로젝트를 골라 주세요.')
+type Workspace = { id: string; name: string; project?: string | null; path: string; hostId: string | null }
+type Focus = { workspaceId?: string; displayName: string } | null
+
+/** Windows는 같은 폴더를 `C:\a` 로도 `c:/a/` 로도 적는다. 비교할 때만 한 모양으로 맞춘다. */
+function fold(path: string): string {
+  const plain = path.replace(/\\/g, '/').replace(/\/+$/, '')
+  return process.platform === 'win32' ? plain.toLowerCase() : plain
+}
+
+// 회의 도구는 이 컴퓨터의 폴더만 다룬다. 원격 경로를 그대로 넘기면 엉뚱한 폴더를 가리킬 수 있다.
+const isLocal = (item: Workspace) => item.hostId === null || item.hostId === 'local'
+
+function toProject(item: Workspace, all: Workspace[]): Project {
+  if (!item.project || item.project === item.name) return { path: item.path, name: item.name }
+  // 한 폴더를 여러 작업 공간이 함께 쓰면(프로젝트 폴더 하나에 대화 여러 개) 어느 것의 이름도 그 폴더를 대표하지 못한다.
+  const shared = all.filter((other) => fold(other.path) === fold(item.path)).length > 1
+  return { path: item.path, name: shared ? item.project : `${item.project} · ${item.name}` }
+}
+
+/**
+ * 보고 있는 화면에 해당하는 목록의 줄을 찾는다. Git 워크트리는 화면이 알려 주는 id(`<저장소>::<폴더>`)와
+ * 목록의 id(`identity:…`)가 서로 달라, id가 같은 줄이 없으면 id에 든 폴더로 한 번 더 찾는다.
+ */
+function focusedWorkspace(focus: Focus, all: Workspace[]): Workspace | undefined {
+  const id = focus?.workspaceId
+  if (!id) return undefined
+  const exact = all.find((item) => item.id === id)
+  if (exact) return exact
+  const folder = id.split('::')[1]
+  if (!folder) return undefined
+  const there = all.filter((item) => fold(item.path) === fold(folder))
+  return there.find((item) => item.name === focus.displayName) ?? there[0]
+}
+
+function localProjects(all: Workspace[]): Project[] {
+  const seen = new Set<string>()
+  const projects: Project[] = []
+  for (const item of all) {
+    const key = fold(item.path)
+    if (!isLocal(item) || seen.has(key)) continue
+    seen.add(key)
+    projects.push(toProject(item, all))
   }
+  return projects.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+async function currentPlace(orca: OrcaWorkerApi): Promise<Result<Place>> {
+  const focus = await orca.host.call('workspace.readContext')
   const { workspaces } = await orca.host.call('workspace.list')
-  const workspace = workspaces.find((item) => item.id === context.workspaceId)
-  if (!workspace) return failure('no_workspace', '열려 있는 프로젝트의 폴더 위치를 알아내지 못했습니다.')
-  // 회의 도구는 이 컴퓨터의 폴더만 다룬다. 원격 경로를 그대로 넘기면 엉뚱한 폴더를 가리킬 수 있다.
-  if (workspace.hostId !== null && workspace.hostId !== 'local') {
-    return failure('remote_workspace', '다른 컴퓨터에 있는 프로젝트입니다. 회의는 이 컴퓨터에 있는 프로젝트에서만 열 수 있습니다.')
-  }
-  return { ok: true, project: { path: workspace.path, name: workspace.name } }
+  const key = focus?.workspaceId ?? 'none'
+  const choices = localProjects(workspaces)
+  const focused = focusedWorkspace(focus, workspaces)
+  if (focused && isLocal(focused)) return { ok: true, key, project: toProject(focused, workspaces), choices }
+  // 봇 대화 같은 화면은 목록에 없고, Orca가 그 화면의 폴더도 알려 주지 않는다. 짐작하지 않고 사용자가 고르게 한다.
+  const reason = focused
+    ? '지금 보고 있는 프로젝트는 다른 컴퓨터에 있습니다. 회의는 이 컴퓨터에 있는 프로젝트에서만 열 수 있습니다.'
+    : '지금 보고 있는 화면이 어느 프로젝트의 것인지 Orca가 알려 주지 않습니다(봇 대화 등).'
+  return { ok: true, key, reason, choices }
 }
 
 /** 여러 줄 글은 명령줄 인자로 넘기면 줄바꿈 · 따옴표가 깨질 수 있어 임시 파일로 넘긴다. */
@@ -100,7 +146,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     input.sessionId
   ]
 
-  orca.panels.handle('project.current', () => currentProject(orca))
+  orca.panels.handle('project.current', () => currentPlace(orca))
 
   orca.panels.handle('council.list', async ({ project }): Promise<Result<{ councils: CouncilListItem[] }>> => {
     const answer = await council<ListAnswer>(['list', '--project', project])

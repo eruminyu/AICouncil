@@ -3,16 +3,25 @@
 // 플러그인은 폴더째 복사되어 설치되므로 바깥 파일을 import하지 않는다.
 
 /** Orca는 처음 보는 오류 code를 뭉뚱그릴 수 있어, 실패도 던지지 않고 값으로 돌려준다. */
-export type FailureReason =
-  | 'no_workspace'
-  | 'remote_workspace'
-  | 'cli_missing'
-  | 'node_missing'
-  | 'failed'
+export type FailureReason = 'cli_missing' | 'node_missing' | 'failed'
 export type Failure = { ok: false; reason: FailureReason; message: string }
 export type Result<T> = ({ ok: true } & T) | Failure
 
 export type Project = { path: string; name: string }
+
+/**
+ * 지금 보고 있는 화면에서 알아낸 것. 봇 대화처럼 프로젝트와 이어지지 않은 화면에서는 project가 없고,
+ * 그때는 사용자가 choices에서 고른다.
+ */
+export type Place = {
+  /** 보고 있는 화면의 이름표. 패널이 "이 화면에서 고른 프로젝트"를 기억할 때 쓴다. */
+  key: string
+  project?: Project
+  /** project가 없는 까닭. 고르는 화면에 그대로 보여 준다. */
+  reason?: string
+  /** 이 컴퓨터에 있어 회의를 열 수 있는 프로젝트들. */
+  choices: Project[]
+}
 
 export type CouncilKind = 'review' | 'discuss'
 
@@ -102,7 +111,7 @@ type SessionInput = { project: string; sessionId: string }
 
 declare module 'orca' {
   interface PluginRequests {
-    'project.current': { output: Result<{ project: Project }> }
+    'project.current': { output: Result<Place> }
     'council.list': { input: { project: string }; output: Result<{ councils: CouncilListItem[] }> }
     'council.show': { input: SessionInput; output: Result<{ detail: CouncilDetail }> }
     /** council.json들의 수정 시각. 회의 내용을 다시 읽을지 싸게 판단하는 데 쓴다. */

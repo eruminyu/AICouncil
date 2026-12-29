@@ -3,3 +3,5 @@
 *.sh text eol=lf
 *.cmd text eol=crlf
 bin/aicouncil text eol=lf
+skills/** text eol=lf
+skills/ai-council/scripts/aicouncil.mjs text eol=lf linguist-generated=true

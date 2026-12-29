@@ -41,7 +41,25 @@ function shown({ status, updatedAt, stepIndex, labels, ...council }: CouncilDeta
   return { ok: true, status, updatedAt, stepIndex, labels, council: { ...council, findings: [], log: [] } }
 }
 
-async function open(answers: Record<string, unknown> = {}, cliPath?: string) {
+/** Orca가 알려 주는 것을 바꿔 볼 때 쓴다. 폴더는 열 때 정해지므로 함수로 받는다. */
+type Where = {
+  context?: (project: string) => unknown
+  rows?: (project: string) => unknown[]
+  /** 전에 화면마다 골라 둔 프로젝트. */
+  picks?: (project: string) => Record<string, string>
+}
+const row = (id: string, project: string, name: string, path: string, hostId = 'local') => ({
+  id,
+  kind: 'worktree',
+  name,
+  project,
+  path,
+  branch: name,
+  hostId
+})
+const botChat = (id: string) => () => ({ workspaceId: id, branch: '', displayName: '아티스트', terminals: [] })
+
+async function open(answers: Record<string, unknown> = {}, cliPath?: string, where: Where = {}) {
   const dir = folder()
   // 괄호 · 빈칸 · 한글이 든 폴더 이름이 그대로 전달되는지 보기 위한 이름이다.
   const project = join(dir, '내 프로젝트 (1) & 둘')
@@ -69,9 +87,12 @@ async function open(answers: Record<string, unknown> = {}, cliPath?: string) {
   setAnswers(answers)
 
   const results = {
-    'workspace.readContext': { workspaceId: 'w1', branch: 'main', displayName: '데모', terminals: [] },
+    'workspace.readContext':
+      where.context?.(project) ?? { workspaceId: 'w1', branch: 'main', displayName: '데모', terminals: [] },
     'workspace.list': {
-      workspaces: [{ id: 'w1', kind: 'folder', name: '데모', path: project, branch: null, hostId: 'local' }],
+      workspaces: where.rows?.(project) ?? [
+        { id: 'w1', kind: 'folder', name: '데모', path: project, branch: null, hostId: 'local' }
+      ],
       truncated: false
     }
   }
@@ -94,7 +115,10 @@ async function open(answers: Record<string, unknown> = {}, cliPath?: string) {
     results,
     requests: Object.fromEntries(names.map((name) => [name, forward(name)]))
   })
-  const view = await mount(panelModule, { host })
+  const view = await mount(panelModule, {
+    host,
+    persisted: { plugin: { 'picked-projects': where.picks?.(project) ?? {} } }
+  })
   panel = view
   const calls = (command: string): { args: string[]; texts: string[] }[] =>
     readFileSync(join(dir, 'calls.jsonl'), 'utf8')
@@ -110,7 +134,7 @@ async function open(answers: Record<string, unknown> = {}, cliPath?: string) {
     assert.deepEqual(view.refusals, [])
     assert.deepEqual(worker.refusals, [])
   }
-  return { view, project, calls, sees, hides, clean, setAnswers }
+  return { view, worker, project, calls, sees, hides, clean, setAnswers }
 }
 
 test('회의 목록을 보여 주고 내 차례인 회의를 표시한다', async () => {
@@ -261,6 +285,90 @@ test('CLI가 ok:false를 주면 그 이유를 보여 준다', async () => {
   sees('이미 진행 중인 회의입니다.')
   // 실패한 뒤에도 다시 누를 수 있어야 한다.
   sees('목적서 승인하고 진행')
+  clean()
+})
+
+test('워크트리는 화면의 id와 목록의 id가 달라도 폴더로 찾아 따라간다', async () => {
+  const { project, calls, sees, hides, clean } = await open({}, undefined, {
+    // Orca는 워크트리를 화면에서는 `<저장소>::<폴더>`, 목록에서는 `identity:…` 로 부르고, 폴더의 빗금 방향도 다르게 적는다.
+    context: (project) => ({
+      workspaceId: `repo-1::${project.replace(/\\/g, '/')}`,
+      branch: 'feat/a',
+      displayName: 'feat/a',
+      terminals: []
+    }),
+    rows: (project) => [
+      row('identity:wt2:local:1', '데모', 'main', join(project, '..', 'main')),
+      row('identity:wt2:local:2', '데모', 'feat/a', project)
+    ]
+  })
+  sees('데모 · feat/a')
+  hides('어느 프로젝트의 회의를 볼까요?')
+  assert.deepEqual(calls('list').map((call) => call.args), [['council', 'list', '--project', project, '--json']])
+  clean()
+})
+
+test('프로젝트와 이어지지 않은 화면에서는 고르게 하고, 고른 것을 그 화면에 기억한다', async () => {
+  const { view, worker, project, calls, sees, hides, clean } = await open({}, undefined, {
+    context: botChat('folder:bot-1'),
+    rows: (project) => [
+      row('identity:wt2:local:1', '데모', 'main', project),
+      row('identity:wt2:local:2', '둘째', 'main', join(project, '..', 'second')),
+      row('identity:wt2:local:3', '원격', 'main', '/srv/remote', 'ssh:box')
+    ]
+  })
+  sees('어느 프로젝트의 회의를 볼까요?')
+  sees(/Orca가 알려 주지 않습니다/)
+  hides('새 회의')
+  assert.equal(view.find({ type: 'ListItem', label: /원격/ }), null, '다른 컴퓨터의 프로젝트는 고를 수 없다')
+
+  await view.press({ type: 'ListItem', label: '데모 · main' })
+  sees('목적서 확인 대기')
+  assert.deepEqual(calls('list').map((call) => call.args), [['council', 'list', '--project', project, '--json']])
+  assert.deepEqual(view.persisted.plugin['picked-projects'], { 'folder:bot-1': project })
+
+  // 고른 프로젝트는 이름을 눌러 바꿀 수 있고, 따라간 프로젝트는 바꿀 수 없다.
+  await view.press({ type: 'Button', text: '데모 · main' })
+  sees('어느 프로젝트의 회의를 볼까요?')
+  await view.press({ text: '취소' })
+  sees('새 회의')
+
+  const second = join(project, '..', 'second')
+  const focus = { workspaceId: `repo-2::${second}`, branch: 'main', displayName: 'main', terminals: [] }
+  worker.host.respond('workspace.readContext', focus)
+  await view.emit('workspace.changed', { context: focus })
+  assert.equal(calls('list').at(-1)?.args[3], second)
+  assert.equal(view.find({ type: 'Button', text: '둘째 · main' }), null)
+  sees('둘째 · main')
+  clean()
+})
+
+test('전에 고른 화면으로 돌아오면 다시 묻지 않고, 없어진 프로젝트면 다시 묻는다', async () => {
+  const where: Where = {
+    context: botChat('folder:bot-2'),
+    rows: (project) => [row('identity:wt2:local:1', '데모', 'main', project)]
+  }
+  const back = await open({}, undefined, { ...where, picks: (project) => ({ 'folder:bot-2': project }) })
+  back.hides('어느 프로젝트의 회의를 볼까요?')
+  back.sees('목적서 확인 대기')
+  back.clean()
+  await back.view.unmount()
+
+  const gone = await open({}, undefined, { ...where, picks: () => ({ 'folder:bot-2': 'C:/없어진 곳' }) })
+  gone.sees('어느 프로젝트의 회의를 볼까요?')
+  gone.clean()
+})
+
+test('다른 컴퓨터의 프로젝트를 보고 있으면 이 컴퓨터의 프로젝트를 고르게 한다', async () => {
+  const { view, sees, clean } = await open({}, undefined, {
+    context: () => ({ workspaceId: 'identity:wt2:ssh:9', branch: 'main', displayName: 'main', terminals: [] }),
+    rows: (project) => [
+      row('identity:wt2:ssh:9', '원격', 'main', '/srv/remote', 'ssh:box'),
+      row('identity:wt2:local:1', '데모', 'main', project)
+    ]
+  })
+  sees(/다른 컴퓨터에 있습니다/)
+  assert.deepEqual(view.findAll({ type: 'ListItem' }).map((item) => item.label), ['데모 · main'])
   clean()
 })
 
