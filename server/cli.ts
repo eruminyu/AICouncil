@@ -44,6 +44,7 @@ import {
   councilPaths,
   exportCouncilTasks,
   getCouncilSnapshot,
+  isLostRun,
   isCouncilRunningElsewhere,
   renderCouncilReportHtml,
   reviseCouncilBrief,
@@ -103,6 +104,9 @@ const HELP = `AICouncil 명령줄 도구 — 사회자가 진행하는 회의를
   --project <폴더>   프로젝트 폴더. 생략하면 지금 위치.
   --json             결과를 JSON 한 덩어리로 출력(스킬 · 플러그인용).
   --detach           (start · continue · revise) 백그라운드에서 진행하고 바로 돌아옵니다. 이후 wait로 기다립니다.
+  --hold             (start · continue · revise) 결과는 바로 출력하지만, 회의가 멈출 때(확인 대기 · 완료 · 오류)까지
+                     이 명령이 끝나지 않고 남습니다. 명령이 끝날 때 그 명령이 띄운 프로그램까지 끝내는 실행 도구
+                     (Antigravity 등)에서 --detach 대신 쓰고, 그 도구의 백그라운드 기능으로 띄웁니다.
 
 show 선택 항목
   --part <이름>              확인 지점 하나에서 사용자에게 전할 내용만 JSON으로 냅니다(참석자는 이름으로 적습니다).
@@ -123,7 +127,7 @@ start 선택 항목
 
 // ── 인자 읽기 ────────────────────────────────────────────────────────────────
 
-const BOOLEAN_FLAGS = new Set(['json', 'detach', 'auto-approve', 'help', 'ascii']);
+const BOOLEAN_FLAGS = new Set(['json', 'detach', 'hold', 'auto-approve', 'help', 'ascii']);
 
 interface Args {
   positional: string[];
@@ -251,6 +255,9 @@ interface StatusPayload {
   waitingFor: WaitingFor;
   message: string;
   error?: string;
+  /** 회의를 돌리던 프로그램이 도중에 사라져서 멈췄다. 어떻게 다시 띄울지는 hint에 있다. */
+  runnerLost?: boolean;
+  hint?: string;
   nextActions: string[];
   counts: Record<CouncilIssueStatus, number>;
   userDecisions: number;
@@ -282,6 +289,22 @@ function nextActionsFor(council: CouncilState, running: boolean): string[] {
   }
 }
 
+/**
+ * 돌리던 프로그램이 사라진 회의를 어떻게 다시 띄울지. 가장 흔한 원인은 "명령이 끝날 때 그 명령이 띄운 프로그램까지
+ * 끝내는 실행 도구에서 --detach 를 쓴 것"이라, 고장으로 읽히지 않게 다음에 칠 명령까지 적어 준다.
+ */
+function lostRunHint(council: CouncilState, sessionId: string): string {
+  const retry = council.brief
+    ? `council continue --session "${sessionId}" --hold`
+    : '처음의 council start 명령에서 --detach 만 --hold 로 바꾼 것(새 회의로 시작됩니다)';
+  return [
+    '회의를 진행하던 프로그램이 도중에 사라졌습니다.',
+    '--detach 로 띄웠다면, 지금 쓰는 명령 실행 도구가 명령이 끝날 때 그 명령이 띄운 프로그램까지 함께 끝내는 것입니다.',
+    `그런 환경에서는 --detach 대신 --hold 를 쓰고, 그 명령을 실행 도구의 백그라운드 기능으로 띄웁니다(끝나기를 기다리지 않습니다). 다시 실행할 명령: ${retry}`,
+    '--hold 로 띄웠는데 이렇게 됐다면, 그 명령이 회의가 끝나기 전에 중단된 것입니다(제한 시간 · 대화 종료).',
+  ].join(' ');
+}
+
 function buildStatus(
   info: { sessionId: string; projectPath: string; title: string },
   snapshot: CouncilSnapshot & { council: CouncilState }
@@ -290,6 +313,7 @@ function buildStatus(
   const paths = councilPaths(info.projectPath, info.sessionId);
   // 실행 잠금이 잡혀 있으면 단계 표시와 상관없이 "기다리면 되는" 상태다(마지막 저장과 잠금 해제 사이의 짧은 틈 포함).
   const waitingFor: WaitingFor = running ? 'run' : council.phase === 'awaiting_brief' ? 'brief' : null;
+  const lost = !running && isLostRun(council);
   return {
     ok: true,
     sessionId: info.sessionId,
@@ -303,6 +327,7 @@ function buildStatus(
     waitingFor,
     message: snapshot.gateMessage || council.log[council.log.length - 1]?.text || '',
     error: council.error,
+    ...(lost ? { runnerLost: true, hint: lostRunHint(council, info.sessionId) } : {}),
     nextActions: nextActionsFor(council, running),
     counts: countByStatus(council.issues),
     userDecisions: council.final?.userDecisions.length ?? 0,
@@ -345,6 +370,7 @@ function printStatus(status: StatusPayload, json: boolean): void {
     `회의: ${status.title} (${status.kindLabel})`,
     `단계: ${status.phaseLabel}${status.running ? ' — 진행 중' : ''}`,
     status.message ? `안내: ${status.message}` : undefined,
+    status.hint ? `다시 띄우기: ${status.hint}` : undefined,
     status.timedOut ? '기다리는 시간이 다 됐습니다. 회의는 계속 진행 중이니 같은 명령으로 다시 기다리면 됩니다.' : undefined,
     `세션: ${status.sessionId}`,
     `요약 문서: ${status.paths.markdown}`,
@@ -439,10 +465,17 @@ function invoke(payload: RunPayload): Promise<CouncilRunHandle> {
   return reviseCouncilBrief({ projectPath, sessionId, userNote: payload.userNote ?? '' });
 }
 
-/** 이 프로세스 안에서 실행하고 멈출 때(확인 대기 · 완료 · 오류)까지 기다린다. */
-async function runForeground(payload: RunPayload, json: boolean): Promise<number> {
+/**
+ * 이 프로세스 안에서 실행하고 멈출 때(확인 대기 · 완료 · 오류)까지 기다린다.
+ *
+ * hold: 시작을 확인한 상태를 먼저 출력하고 남는다. 떼어 놓은 프로세스(--detach)를 명령이 끝날 때 함께 끝내 버리는
+ * 실행 도구가 있어서(Antigravity의 명령 도구), 그런 곳에서는 이 명령 자체가 살아 있어야 회의가 이어진다.
+ * 부른 쪽은 처음 출력만 읽고 wait로 넘어가므로, 출력의 꼴은 --detach 와 같게 맞춘다.
+ */
+async function runForeground(payload: RunPayload, json: boolean, hold = false): Promise<number> {
   const since = Date.now();
   const handle = await invoke(payload);
+  if (hold) printStatus(await readStatus(payload.projectPath, payload.sessionId), json);
   const stopFollowing = followLog(handle.session, since);
   const onSignal = () => {
     process.stderr.write('중단 요청을 받았습니다. 정리하고 멈춥니다…\n');
@@ -458,7 +491,9 @@ async function runForeground(payload: RunPayload, json: boolean): Promise<number
     process.off('SIGTERM', onSignal);
   }
   const status = await readStatus(payload.projectPath, payload.sessionId);
-  printStatus(status, json);
+  // hold에서는 표준 출력에 결과가 이미 한 번 나갔다(--json 은 JSON 한 덩어리여야 한다). 끝난 것은 표준 오류로만 알린다.
+  if (hold) process.stderr.write(`· 이 명령은 여기서 끝납니다 — 단계: ${status.phaseLabel}\n`);
+  else printStatus(status, json);
   return status.phase === 'error' ? EXIT_FAIL : EXIT_OK;
 }
 
@@ -552,7 +587,10 @@ async function runWorker(args: Args): Promise<number> {
 }
 
 async function launchRun(payload: RunPayload, args: Args): Promise<number> {
-  return bool(args, 'detach') ? runDetached(payload, bool(args, 'json')) : runForeground(payload, bool(args, 'json'));
+  const json = bool(args, 'json');
+  // 둘 다 붙었으면 어디서나 통하는 쪽(hold)을 따른다.
+  if (bool(args, 'hold')) return runForeground(payload, json, true);
+  return bool(args, 'detach') ? runDetached(payload, json) : runForeground(payload, json);
 }
 
 // ── 명령 ─────────────────────────────────────────────────────────────────────
@@ -973,6 +1011,9 @@ async function cmdDoctor(args: Args): Promise<number> {
   const agents = await checkAllAgentsHealth(config);
   const usable = agents.filter((agent) => agent.installed && agent.enabled);
   const configPath = getConfigPath();
+  const moderator = config.council?.moderatorAgent ?? 'claude';
+  // 기본 사회자를 쓸 수 없으면 회의는 첫 참석자에게 사회를 맡긴다. 실제로 누가 맡는지를 같이 알려 준다.
+  const moderatorActual = usable.some((agent) => agent.id === moderator) ? moderator : (usable[0]?.id ?? null);
   const result = {
     ok: usable.length >= 2,
     node: process.version,
@@ -987,7 +1028,8 @@ async function cmdDoctor(args: Args): Promise<number> {
       model: agent.model,
       effort: agent.effort,
     })),
-    moderator: config.council?.moderatorAgent ?? 'claude',
+    moderator,
+    moderatorActual,
     autoApproveBrief: config.council?.autoApproveBrief ?? false,
     orcaChat: Boolean((process.env.ORCA_CHAT_SCRATCH_DIR || '').trim()),
   };
@@ -1003,7 +1045,9 @@ async function cmdDoctor(args: Args): Promise<number> {
             !agent.installed ? '설치되지 않음' : !agent.enabled ? '설정에서 꺼져 있음' : `${agent.model || '기본 모델'}${agent.effort ? ` · ${agent.effort}` : ''}`
           }`
       ),
-      `사회자 기본값: ${COUNCIL_AGENT_LABEL[result.moderator]}`,
+      `사회자 기본값: ${COUNCIL_AGENT_LABEL[result.moderator]}${
+        moderatorActual && moderatorActual !== moderator ? ` (지금은 쓸 수 없어 ${COUNCIL_AGENT_LABEL[moderatorActual]}가 맡습니다)` : ''
+      }`,
       result.ok
         ? `회의를 열 수 있습니다(참석 가능 ${usable.length}명).`
         : `회의에는 참석자가 2명 이상 필요합니다. 지금 쓸 수 있는 도구: ${usable.length}개`,

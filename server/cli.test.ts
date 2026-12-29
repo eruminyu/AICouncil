@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -69,6 +69,45 @@ function cli(args: string[], env: Record<string, string> = {}): Promise<CliResul
       }
     );
   });
+}
+
+/**
+ * 끝나기 전에 무엇을 출력했는지 봐야 하는 명령(--hold)을 띄운다.
+ * first: 표준 출력에 JSON 한 덩어리가 다 나온 순간의 값(끝내 나오지 않으면 null).
+ */
+function cliHeld(args: string[], env: Record<string, string> = {}) {
+  const child = spawn(process.execPath, [CLI, ...args], {
+    cwd: SANDBOX,
+    env: { ...process.env, NODE_OPTIONS, AICOUNCIL_DATA_DIR: DATA, ORCA_CHAT_SCRATCH_DIR: '', ...env },
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  let running = true;
+  let announce: (json: any) => void = () => {};
+  const first = new Promise<any>((resolve) => {
+    announce = resolve;
+  });
+  child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+    stdout += chunk;
+    try {
+      announce(JSON.parse(stdout));
+    } catch {
+      // 아직 다 나오지 않았다.
+    }
+  });
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr += chunk;
+  });
+  const exited = new Promise<number | null>((resolve) =>
+    child.once('exit', (code) => {
+      running = false;
+      announce(null);
+      resolve(code);
+    })
+  );
+  return { child, first, exited, isRunning: () => running, output: () => ({ stdout, stderr }) };
 }
 
 let projectSeq = 0;
@@ -357,6 +396,77 @@ test('명령줄: 기다리다 시간이 다 되면 코드 3으로 돌아오고, 
 
   const again = await cli(['council', 'abort', ...target, '--json']);
   assert.equal(again.json.aborted, false, '이미 멈춘 회의는 다시 멈출 것이 없다');
+});
+
+test('명령줄: --hold 는 결과를 먼저 내고, 회의가 멈출 때까지 끝나지 않고 남는다', async () => {
+  const project = await makeProject();
+  const at = ['--project', project];
+  // 명령이 끝날 때 딸린 프로그램까지 끝내는 실행 도구에서는 떼어 놓은 프로세스가 살아남지 못한다.
+  // 그런 곳에서는 이 명령 자체가 회의를 돌리며 남아 있어야 하고, 부른 쪽은 처음 결과만 읽고 wait로 넘어간다.
+  const slow = { AICOUNCIL_FAKE_DELAY_MS: '1500' };
+  const state = (json: any) => [json.phase, json.running, json.waitingFor];
+
+  const start = cliHeld(
+    ['council', 'start', ...at, '--kind', 'review', '--agenda', DEMO_AGENDA, '--file', 'docs/save-plan.md', '--hold', '--json'],
+    slow
+  );
+  const started = await start.first;
+  assert.ok(started, start.output().stderr);
+  assert.equal(start.isRunning(), true, '결과를 낸 뒤에도 명령은 끝나지 않는다');
+  assert.deepEqual(state(started), ['briefing', true, 'run'], '--detach 와 같은 꼴의 결과를 준다');
+  const target = [...at, '--session', started.sessionId];
+
+  const gate = await cli(['council', 'wait', ...target, '--until', 'brief', '--timeout-sec', '60', '--json']);
+  assert.deepEqual(state(gate.json), ['awaiting_brief', false, 'brief']);
+  assert.equal(await start.exited, 0, '회의가 확인을 기다리며 멈추면 명령도 끝난다');
+  assert.doesNotThrow(() => JSON.parse(start.output().stdout), '표준 출력에는 결과가 한 번만 나간다');
+  assert.match(start.output().stderr, /이 명령은 여기서 끝납니다 — 단계: 목적서 확인 대기/);
+
+  const resume = cliHeld(['council', 'continue', ...target, '--hold', '--json'], slow);
+  const resumed = await resume.first;
+  assert.ok(resumed, resume.output().stderr);
+  assert.deepEqual(state(resumed), ['reviewing', true, 'run']);
+  const done = await cli(['council', 'wait', ...target, '--timeout-sec', '90', '--json']);
+  assert.deepEqual(state(done.json), ['done', false, null]);
+  assert.equal(done.json.runnerLost, undefined);
+  assert.equal(await resume.exited, 0);
+});
+
+test('명령줄: 회의를 돌리던 프로그램이 사라지면 runnerLost 로 알리고, 다시 띄울 명령을 알려 준다', async () => {
+  const project = await makeProject();
+  const at = ['--project', project];
+  const stuck = { AICOUNCIL_FAKE_DELAY_MS: '60000' };
+  const startArgs = ['council', 'start', ...at, '--kind', 'review', '--agenda', DEMO_AGENDA, '--file', 'docs/save-plan.md', '--json'];
+
+  // 1. 목적서를 쓰는 도중에 사라짐 — 이어서 할 목적서가 없으므로 시작 명령을 다시 쳐야 한다.
+  const early = cliHeld([...startArgs, '--hold'], stuck);
+  const earlyStart = await early.first;
+  assert.ok(earlyStart, early.output().stderr);
+  early.child.kill();
+  await early.exited;
+  const earlyLost = await cli(['council', 'wait', ...at, '--session', earlyStart.sessionId, '--until', 'brief', '--timeout-sec', '30', '--json']);
+  assert.equal(earlyLost.json.phase, 'error', '고장으로 오래 기다리게 두지 않고 바로 알린다');
+  assert.equal(earlyLost.json.runnerLost, true);
+  assert.match(earlyLost.json.hint, /--detach 대신 --hold/);
+  assert.match(earlyLost.json.hint, /council start/);
+
+  // 2. 승인한 뒤에 사라짐 — 같은 목적서로 이어서 진행하는 명령을 알려 주고, 그 명령으로 끝까지 간다.
+  const started = await cli(startArgs);
+  assert.equal(started.json.phase, 'awaiting_brief', started.stderr);
+  const target = [...at, '--session', started.json.sessionId];
+  const late = cliHeld(['council', 'continue', ...target, '--hold', '--json'], stuck);
+  assert.ok(await late.first, late.output().stderr);
+  late.child.kill();
+  await late.exited;
+  const lateLost = await cli(['council', 'status', ...target, '--json']);
+  assert.equal(lateLost.json.runnerLost, true);
+  assert.ok(lateLost.json.hint.includes(`council continue --session "${started.json.sessionId}" --hold`));
+  assert.deepEqual(lateLost.json.nextActions, ['continue', 'report']);
+
+  const retried = await cli(['council', 'continue', ...target, '--json']);
+  assert.equal(retried.code, 0, retried.stderr);
+  assert.equal(retried.json.phase, 'done');
+  assert.equal(retried.json.runnerLost, undefined, '다시 돌려 끝난 회의에는 표시가 남지 않는다');
 });
 
 test('기록 폴더: 새로 만들 때만 Git에서 빼는 표시를 넣고, 이미 있던 폴더는 건드리지 않는다', async () => {

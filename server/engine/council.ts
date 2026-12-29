@@ -782,6 +782,16 @@ async function runFinalPhase(ctx: RunContext): Promise<void> {
 
 // ── 실행 시작 · 종료 ─────────────────────────────────────────────────────────
 
+const LOST_RUN_PREFIX = '회의를 진행하던 프로그램이';
+
+/**
+ * 회의가 "돌리던 프로그램이 사라져서" 멈춘 것인지. AI가 실패한 오류와 달리 띄운 방식을 바꿔야 풀리는 경우가 있어
+ * (명령이 끝날 때 딸린 프로그램까지 끝내는 실행 도구) 명령줄 도구가 따로 알아보고 안내한다.
+ */
+export function isLostRun(council: CouncilState): boolean {
+  return council.phase === 'error' && Boolean(council.error?.startsWith(LOST_RUN_PREFIX));
+}
+
 /**
  * 프로세스가 죽어서 "진행 중"인 채로 남은 회의를 오류 상태로 정리한다.
  * 정리하지 않으면 화면에 다시 진행 · 새 회의 버튼이 나오지 않아 세션이 그대로 묶인다.
@@ -798,7 +808,7 @@ async function reconcileStaleRun(session: SessionState): Promise<SessionState> {
   const council = fresh.council;
   if (!council || !isCouncilActivePhase(council.phase)) return fresh;
 
-  const message = `회의를 진행하던 프로그램이 "${COUNCIL_PHASE_LABEL[council.phase]}" 단계에서 끝나 버려 멈춘 것으로 처리했습니다.`;
+  const message = `${LOST_RUN_PREFIX} "${COUNCIL_PHASE_LABEL[council.phase]}" 단계에서 끝나 버려 멈춘 것으로 처리했습니다.`;
   pushLog(council, 'error', message);
   council.phase = 'error';
   council.error = message;
@@ -952,9 +962,13 @@ async function requireUsableAgent(config: AppConfig, agentId: AgentId, role: str
   if (!config.agents[agentId]?.enabled) {
     throw new CouncilInputError(`${role}로 고른 ${COUNCIL_AGENT_LABEL[agentId]}가 설정에서 꺼져 있습니다.`);
   }
-  if (!(await findBinary(getAdapter(agentId).binaryName))) {
+  if (!(await isInstalled(agentId))) {
     throw new CouncilInputError(`${role}로 고른 ${COUNCIL_AGENT_LABEL[agentId]}의 명령줄 도구가 이 컴퓨터에 설치되어 있지 않습니다.`);
   }
+}
+
+async function isInstalled(agentId: AgentId): Promise<boolean> {
+  return Boolean(await findBinary(getAdapter(agentId).binaryName));
 }
 
 async function buildParticipants(
@@ -962,16 +976,30 @@ async function buildParticipants(
   kind: CouncilKind,
   params: CouncilStartParams
 ): Promise<CouncilParticipant[]> {
-  const specs: CouncilParticipantSpec[] =
+  const chosen: CouncilParticipantSpec[] | null =
     params.participants && params.participants.length > 0
       ? params.participants
       : params.participantAgentIds && params.participantAgentIds.length > 0
         ? params.participantAgentIds.map((agentId) => ({ agentId }))
-        : ALL_AGENTS.filter((id) => config.agents[id]?.enabled).map((agentId) => ({ agentId }));
+        : null;
+
+  let specs: CouncilParticipantSpec[];
+  if (chosen) {
+    specs = chosen;
+  } else {
+    // 사용자가 고른 것이 아니라 설정의 기본값이다. 켜져 있어도 이 컴퓨터에 없는 도구는 오류로 막지 않고 빼고 간다
+    // (설정이 만들어진 뒤에 도구를 지웠거나, 도구가 하나도 없을 때 처음 실행해 셋 다 켜진 채로 남은 경우).
+    specs = [];
+    for (const agentId of ALL_AGENTS) {
+      if (config.agents[agentId]?.enabled && (await isInstalled(agentId))) specs.push({ agentId });
+    }
+  }
 
   if (specs.length < 2) {
     throw new CouncilInputError(
-      '참석자가 2명 이상이어야 합니다. 서로 다른 참석자가 확인해 주는 것이 이 회의의 핵심이라 혼자서는 진행하지 않습니다.'
+      chosen
+        ? '참석자가 2명 이상이어야 합니다. 서로 다른 참석자가 확인해 주는 것이 이 회의의 핵심이라 혼자서는 진행하지 않습니다.'
+        : `참석자가 2명 이상이어야 하는데, 이 컴퓨터에 설치되어 있고 설정에서 켜진 AI 도구가 ${specs.length}개뿐입니다. doctor 명령으로 어느 도구가 빠졌는지 확인해 주세요.`
     );
   }
   if (specs.length > MAX_PARTICIPANTS) {
@@ -1022,8 +1050,8 @@ export async function startCouncil(params: CouncilStartParams): Promise<CouncilR
   let moderatorId = params.moderatorAgentId ?? defaults.moderatorAgent;
   if (params.moderatorAgentId) {
     await requireUsableAgent(config, moderatorId, '사회자');
-  } else if (!config.agents[moderatorId]?.enabled) {
-    // 기본 사회자가 꺼져 있으면 참석자 중 첫 번째에게 맡긴다(사용자가 고른 것이 아니므로 오류로 막지 않는다).
+  } else if (!config.agents[moderatorId]?.enabled || !(await isInstalled(moderatorId))) {
+    // 기본 사회자가 꺼져 있거나 이 컴퓨터에 없으면 참석자 중 첫 번째에게 맡긴다(사용자가 고른 것이 아니므로 오류로 막지 않는다).
     moderatorId = participants[0].agentId;
   }
   const usingDefaultModerator = !params.moderatorAgentId && moderatorId === defaults.moderatorAgent;

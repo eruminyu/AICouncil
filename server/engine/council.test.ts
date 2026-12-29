@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import type { Response } from 'express';
-import type { CouncilIssue, CouncilState, SessionState } from '../../shared/types.js';
+import type { AgentId, CouncilIssue, CouncilState, SessionState } from '../../shared/types.js';
+import { getAdapter, setAdapterForTesting } from '../adapters/registry.js';
 import { eventBus } from './bus.js';
 import {
   CouncilBusyError,
@@ -527,6 +528,52 @@ test('시작 조건이 안 맞으면 회의를 열지 않는다', async () => {
     await assert.rejects(continueCouncil({ projectPath: project, sessionId: session.id }), /진행한 회의가 없습니다/);
     assert.deepEqual(fakes.trace(), [], '조건이 안 맞으면 AI를 한 번도 부르지 않는다');
     assert.ok(!(await exists(councilPaths(project, session.id).lock)));
+  });
+});
+
+test('켜져 있어도 이 컴퓨터에 없는 도구는 기본 참석자 · 기본 사회자에서 빼고, 직접 고른 경우에만 오류로 알린다', async () => {
+  // 기본 사회자(claude)가 없으면 첫 참석자인 agy가 목적서를 쓰게 되므로, agy에게 목적서 대본을 준다.
+  const script = demoReviewScript();
+  script.agy = { ...script.agy, brief: script.claude?.brief };
+
+  await withFakes(script, async (fakes) => {
+    const uninstall = (id: AgentId) => setAdapterForTesting(id, { ...getAdapter(id), binaryName: 'aicouncil-no-such-tool' });
+    const restoreClaude = uninstall('claude');
+    try {
+      const project = await makeProject();
+      const session = await newSession(project);
+
+      // 사용자가 직접 고른 것은 조용히 다른 도구로 바꾸지 않는다.
+      await assert.rejects(
+        startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', participantAgentIds: ['claude', 'agy'] }),
+        /참석자로 고른 .*설치되어 있지 않습니다/
+      );
+      await assert.rejects(
+        startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', moderatorAgentId: 'claude' }),
+        /사회자로 고른 .*설치되어 있지 않습니다/
+      );
+      assert.deepEqual(fakes.trace(), []);
+
+      const gate = await (await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review' })).finished;
+      const council = councilOf(gate);
+      assert.deepEqual(
+        council.participants.map((participant) => participant.agentId),
+        ['agy', 'codex']
+      );
+      assert.equal(council.moderator.agentId, 'agy');
+      assert.deepEqual(fakes.trace(), ['agy:brief']);
+
+      // 남는 도구가 하나뿐이면 회의를 열지 않고, 왜 그런지 알려 준다.
+      const restoreAgy = uninstall('agy');
+      try {
+        const lonely = await newSession(project);
+        await assert.rejects(startCouncil({ projectPath: project, sessionId: lonely.id, kind: 'review' }), /2명 이상이어야 하는데.*1개뿐/);
+      } finally {
+        restoreAgy();
+      }
+    } finally {
+      restoreClaude();
+    }
   });
 });
 
