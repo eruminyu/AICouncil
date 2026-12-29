@@ -2,9 +2,12 @@
   "name": "ai-council",
   "version": "1.0.1",
   "private": true,
-  "description": "Local & Tailscale remote multi-agent AI orchestrator (Handoff Relay, Debate, Build & Review + Slash Commands + PowerShell/CMD Console) for Claude Code, AGY, and Codex CLIs",
+  "description": "Local & Tailscale remote multi-agent AI orchestrator (Handoff Relay, Moderated Council, Build & Review + Slash Commands + PowerShell/CMD Console) for Claude Code, AGY, and Codex CLIs",
   "type": "module",
   "main": "electron/main.cjs",
+  "bin": {
+    "aicouncil": "dist/server/server/cli.js"
+  },
   "scripts": {
     "dev": "concurrently -k -n server,web -c cyan,magenta \"npm run dev:server\" \"npm run dev:web\"",
     "dev:server": "tsx watch server/index.ts",
@@ -15,6 +18,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "start": "node dist/server/server/index.js",
     "start:remote": "node dist/server/server/index.js --remote",
+    "council": "node dist/server/server/cli.js",
+    "test": "tsx --test server/engine/councilRules.test.ts server/engine/council.test.ts server/report/councilReport.test.ts server/cli.test.ts",
     "electron:start": "npm run build && electron .",
     "dist:win": "npm run build && electron-builder --win portable",
     "dist:win:setup": "npm run build && electron-builder --win nsis",

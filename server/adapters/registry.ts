@@ -36,6 +36,18 @@ export function getAdapter(id: AgentId): AgentAdapter {
   return adapter;
 }
 
+/**
+ * 테스트 전용 교체 지점. 실제 CLI를 부르면 한 번에 몇 분과 사용량이 들어서, 회의의 흐름 · 규칙은
+ * 정해진 답을 돌려주는 가짜 어댑터로 검증한다. 돌려주는 함수를 부르면 원래 어댑터로 되돌린다.
+ */
+export function setAdapterForTesting(id: AgentId, adapter: AgentAdapter): () => void {
+  const original = adapters[id];
+  adapters[id] = adapter;
+  return () => {
+    adapters[id] = original;
+  };
+}
+
 export async function checkAllAgentsHealth(config: AppConfig): Promise<AgentHealth[]> {
   const ids: AgentId[] = ['claude', 'agy', 'codex'];
   return Promise.all(

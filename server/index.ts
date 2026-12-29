@@ -4,7 +4,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
-import type { AgentId, AppConfig, SessionMode, SessionState } from '../shared/types.js';
+import type {
+  AgentId,
+  AppConfig,
+  CouncilCheckpoint,
+  CouncilKind,
+  CouncilLimits,
+  SessionMode,
+  SessionState,
+} from '../shared/types.js';
 import { loadConfig, recordRecentProject, saveConfig } from './config.js';
 import {
   checkAllAgentsHealth,
@@ -17,7 +25,6 @@ import {
   deleteSession,
   inspectProject,
   listSessions,
-  makeSessionId,
   readSingleProjectFile,
   scanProjectTree,
 } from './workspace/files.js';
@@ -29,11 +36,20 @@ import {
   persistLiveSession,
 } from './engine/store.js';
 import {
-  finalizeDebateToSpec,
-  retryDebateTurn,
-  runDebateRounds,
-  runThirdOpinionTurn,
-} from './engine/debate.js';
+  CouncilBusyError,
+  abortCouncil,
+  continueCouncil,
+  exportCouncilTasks,
+  getCouncilSnapshot,
+  isCouncilRunningElsewhere,
+  renderCouncilReportHtml,
+  reviseCouncilBrief,
+  startCouncil,
+  waitForCouncilRun,
+  type CouncilParticipantSpec,
+} from './engine/council.js';
+import type { BriefEdits } from './engine/councilRules.js';
+import { createSession } from './engine/sessions.js';
 import {
   approveGateAndContinue,
   rollbackBuildAttempt,
@@ -252,50 +268,36 @@ app.post('/api/sessions', async (req, res) => {
       mode?: SessionMode;
     };
 
-    const project = await inspectProject(projectPath);
-    const config = await loadConfig();
-    const sessionTitle = (title || '새 핸드오프 세션').trim();
-    const id = makeSessionId(sessionTitle);
-    const now = new Date().toISOString();
-
-    const defaultA: AgentId = agentA ?? 'claude';
-    const defaultB: AgentId = agentB ?? 'agy';
-
-    const session: SessionState = {
-      id,
-      title: sessionTitle,
-      projectPath: project.rootPath,
-      isGitRepo: project.isGitRepo,
-      mode: mode || 'relay',
-      automationMode: 'semi-auto',
-      rolePresetId: rolePresetId || config.rolePresets[0]?.id || 'general-design',
-      agentA: defaultA,
-      agentB: defaultB,
-      workerAgent: defaultA,
-      reviewerAgent: defaultB,
-      agenda: agenda || '',
-      pinnedFiles: [],
-      verifyCommand: '',
-      semiAutoRounds: config.defaultDebateRounds,
-      maxRetries: config.maxAutoRetries,
-      currentRound: 0,
-      runStatus: 'idle',
-      turns: [],
-      specMarkdown: '',
-      tasksMarkdown: '',
-      tasks: [],
-      buildAttempts: [],
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    ensureRelayInitialized(session, config);
-    await persistLiveSession(session);
-    const sessions = await listSessions(project.rootPath);
+    const session = await createSession({ projectPath, title, agenda, rolePresetId, agentA, agentB, mode });
+    const sessions = await listSessions(session.projectPath);
     res.json({ session, sessions });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
+});
+
+// 다른 프로세스(명령줄 · Orca)가 이 세션의 회의를 돌리는 동안에는 세션을 고치는 요청을 받지 않는다.
+// 두 프로세스가 같은 session.json을 번갈아 덮어쓰면 한쪽의 변경이 아무 표시 없이 사라진다.
+// 읽기와 중단 요청은 그대로 통과시킨다.
+app.use('/api/sessions/:id', async (req, res, next) => {
+  if (req.method === 'GET' || req.path === '/abort') {
+    next();
+    return;
+  }
+  const rawPath = req.method === 'DELETE' ? req.query.projectPath : req.body?.projectPath;
+  const projectPath = typeof rawPath === 'string' ? rawPath.trim() : '';
+  if (!projectPath) {
+    next();
+    return;
+  }
+  const running = await isCouncilRunningElsewhere(projectPath, String(req.params.id)).catch(() => false);
+  if (running) {
+    res.status(409).json({
+      error: '명령줄이나 Orca에서 이 세션의 회의가 진행 중입니다. 끝나거나 중단한 뒤에 다시 시도해 주세요.',
+    });
+    return;
+  }
+  next();
 });
 
 app.get('/api/sessions/:id', async (req, res) => {
@@ -371,6 +373,8 @@ app.delete('/api/sessions/:id', async (req, res) => {
   try {
     const projectPath = String(req.query.projectPath || '');
     eventBus.abortRun(req.params.id);
+    // 중단된 회의는 멈추면서 상태를 한 번 더 저장한다. 그 전에 지우면 지운 폴더가 다시 생긴다.
+    await waitForCouncilRun(req.params.id);
     evictLiveSession(projectPath, req.params.id);
     await deleteSession(projectPath, req.params.id);
     const sessions = await listSessions(projectPath);
@@ -404,9 +408,16 @@ app.get('/api/sessions/:id/events', (req, res) => {
   });
 });
 
-app.post('/api/sessions/:id/abort', (req, res) => {
-  const aborted = eventBus.abortRun(req.params.id);
-  res.json({ aborted });
+app.post('/api/sessions/:id/abort', async (req, res) => {
+  try {
+    // 회의는 이 서버 밖(명령줄 · Orca)에서 돌고 있을 수 있다. 폴더를 알려 주면 그쪽에도 중단을 요청하고,
+    // 목적서 확인을 기다리던 회의는 그 자리에서 그만둔 것으로 정리한다. 릴레이 · 제작 실행은 예전처럼 바로 멈춘다.
+    const projectPath = typeof req.body?.projectPath === 'string' ? req.body.projectPath.trim() : '';
+    const aborted = await abortCouncil({ projectPath: projectPath || undefined, sessionId: req.params.id });
+    res.json({ aborted });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
 });
 
 // Mode 0 (Primary): Flexible Multi-Agent Handoff Relay actions
@@ -480,83 +491,115 @@ app.post('/api/sessions/:id/relay/rollback', async (req, res) => {
   }
 });
 
-// Mode 1: Debate actions (run asynchronously so HTTP returns immediately while SSE streams)
-app.post('/api/sessions/:id/debate/run', (req, res) => {
-  const { projectPath, userSteering, roundsToRun, ultraBoost } = req.body as {
-    projectPath: string;
-    userSteering?: string;
-    roundsToRun?: number;
-    ultraBoost?: boolean;
-  };
-  if (eventBus.isRunning(req.params.id)) {
-    res.status(409).json({ error: '이미 실행 중인 작업이 있습니다.' });
-    return;
+// Mode 1: 회의(문서 검토 · 자유 회의). 요청은 바로 돌아오고, 진행 상황은 SSE(council_updated)로 전달된다.
+function sendCouncilError(res: express.Response, err: unknown): void {
+  const status = err instanceof CouncilBusyError ? 409 : 400;
+  res.status(status).json({ error: err instanceof Error ? err.message : String(err) });
+}
+
+const COUNCIL_CHECKPOINTS: CouncilCheckpoint[] = ['plan', 'midpoint', 'final'];
+
+app.post('/api/sessions/:id/council/start', async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as {
+      projectPath: string;
+      kind: CouncilKind;
+      participantAgentIds?: AgentId[];
+      participants?: CouncilParticipantSpec[];
+      moderatorAgentId?: AgentId;
+      moderatorModel?: string;
+      moderatorEffort?: string;
+      autoApproveBrief?: boolean;
+      limits?: Partial<CouncilLimits>;
+    };
+    await startCouncil({
+      projectPath: body.projectPath,
+      sessionId: req.params.id,
+      kind: body.kind,
+      participantAgentIds: body.participantAgentIds,
+      participants: body.participants,
+      moderatorAgentId: body.moderatorAgentId,
+      moderatorModel: body.moderatorModel,
+      moderatorEffort: body.moderatorEffort,
+      autoApproveBrief: body.autoApproveBrief,
+      limits: body.limits,
+    });
+    res.json({ started: true });
+  } catch (err) {
+    sendCouncilError(res, err);
   }
-  res.json({ started: true });
-  void runDebateRounds({
-    projectPath,
-    sessionId: req.params.id,
-    userSteering,
-    roundsToRun,
-    ultraBoost,
-  }).catch(() => {});
 });
 
-app.post('/api/sessions/:id/debate/third-opinion', (req, res) => {
-  const { projectPath, agentId, userSteering, ultraBoost } = req.body as {
-    projectPath: string;
-    agentId?: AgentId;
-    userSteering?: string;
-    ultraBoost?: boolean;
-  };
-  if (eventBus.isRunning(req.params.id)) {
-    res.status(409).json({ error: '이미 실행 중인 작업이 있습니다.' });
-    return;
+app.post('/api/sessions/:id/council/continue', async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as { projectPath: string; brief?: BriefEdits; userNote?: string };
+    await continueCouncil({
+      projectPath: body.projectPath,
+      sessionId: req.params.id,
+      brief: body.brief,
+      userNote: body.userNote,
+    });
+    res.json({ started: true });
+  } catch (err) {
+    sendCouncilError(res, err);
   }
-  res.json({ started: true });
-  void runThirdOpinionTurn({
-    projectPath,
-    sessionId: req.params.id,
-    agentId,
-    userSteering,
-    ultraBoost,
-  }).catch(() => {});
 });
 
-app.post('/api/sessions/:id/debate/retry-turn', (req, res) => {
-  const { projectPath, turnId, ultraBoost } = req.body as {
-    projectPath: string;
-    turnId: string;
-    ultraBoost?: boolean;
-  };
-  if (eventBus.isRunning(req.params.id)) {
-    res.status(409).json({ error: '이미 실행 중인 작업이 있습니다.' });
-    return;
+app.post('/api/sessions/:id/council/revise-brief', async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as { projectPath: string; userNote: string };
+    await reviseCouncilBrief({
+      projectPath: body.projectPath,
+      sessionId: req.params.id,
+      userNote: body.userNote,
+    });
+    res.json({ started: true });
+  } catch (err) {
+    sendCouncilError(res, err);
   }
-  res.json({ started: true });
-  void retryDebateTurn({
-    projectPath,
-    sessionId: req.params.id,
-    turnId,
-    ultraBoost,
-  }).catch(() => {});
 });
 
-app.post('/api/sessions/:id/debate/finalize', (req, res) => {
-  const { projectPath, synthesizerAgentId } = req.body as {
-    projectPath: string;
-    synthesizerAgentId?: AgentId;
-  };
-  if (eventBus.isRunning(req.params.id)) {
-    res.status(409).json({ error: '이미 실행 중인 작업이 있습니다.' });
-    return;
+app.post('/api/sessions/:id/council/export-tasks', async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as { projectPath: string };
+    const session = await exportCouncilTasks({ projectPath: body.projectPath, sessionId: req.params.id });
+    res.json({ session });
+  } catch (err) {
+    sendCouncilError(res, err);
   }
-  res.json({ started: true });
-  void finalizeDebateToSpec({
-    projectPath,
-    sessionId: req.params.id,
-    synthesizerAgentId,
-  }).catch(() => {});
+});
+
+app.get('/api/sessions/:id/council', async (req, res) => {
+  try {
+    const projectPath = String(req.query.projectPath || '');
+    res.json(await getCouncilSnapshot({ projectPath, sessionId: req.params.id }));
+  } catch (err) {
+    res.status(404).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.get('/api/sessions/:id/council/report', async (req, res) => {
+  // 보고서에는 AI가 쓴 글이 들어간다. 글자는 그리는 쪽에서 모두 이스케이프하지만, 이 주소는 앱과 같은 출처로
+  // 열리므로 혹시 빠져나간 것이 있어도 스크립트가 돌지 못하게 응답 쪽에서 한 번 더 막는다.
+  res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const projectPath = String(req.query.projectPath || '');
+    const upTo = COUNCIL_CHECKPOINTS.find((key) => key === req.query.upTo);
+    const html = await renderCouncilReportHtml({
+      projectPath,
+      sessionId: req.params.id,
+      variant: req.query.variant === 'embed' ? 'embed' : 'standalone',
+      upTo,
+    });
+    res.type('html').send(html);
+  } catch (err) {
+    res
+      .status(404)
+      .type('text/plain')
+      .send(err instanceof Error ? err.message : String(err));
+  }
 });
 
 // Mode 2: Build & Review actions

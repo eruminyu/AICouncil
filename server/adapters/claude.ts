@@ -69,11 +69,18 @@ export class ClaudeAdapter implements AgentAdapter {
 
     if (req.permissionMode === 'read-only') {
       // Grant full read access across the entire machine (e.g. external engine/SDK paths like
-      // C:\Program Files\Epic Games\...) while keeping only read-only tools in debate/review mode.
+      // C:\Program Files\Epic Games\...) while keeping only read-only tools in review mode.
       const emptyMcp = await ensureEmptyMcpFile();
-      const roTools = req.ultraBoost
-        ? 'Read,Glob,Grep,Bash,PowerShell,Task,Workflow'
-        : 'Read,Glob,Grep,Bash,PowerShell';
+      const policy = req.toolPolicy ?? 'default';
+      // --tools "" 는 도구를 전부 끈다(claude --help 기준). 회의의 정리 단계처럼 자료만 보면 되는 호출용.
+      const roTools =
+        policy === 'none'
+          ? ''
+          : policy === 'read-light'
+            ? 'Read,Glob,Grep'
+            : req.ultraBoost
+              ? 'Read,Glob,Grep,Bash,PowerShell,Task,Workflow'
+              : 'Read,Glob,Grep,Bash,PowerShell';
       args.push(
         '--dangerously-skip-permissions',
         '--tools',

@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FolderOpen, Plus, Terminal } from 'lucide-react';
 import type {
+  ActivityItem,
   AgentHealth,
   AgentId,
   AgentModelsMap,
   AppConfig,
+  CouncilPhase,
+  CouncilState,
   FileNode,
   HostShellKind,
   ProjectInfo,
@@ -20,19 +23,23 @@ import type {
 import { api } from './api';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
-import { DebateView } from './components/DebateView';
+import { CouncilView } from './components/CouncilView';
 import { BuildView } from './components/BuildView';
 import { RelayView } from './components/RelayView';
 import { SpecEditorModal } from './components/SpecEditorModal';
 import { SettingsModal } from './components/SettingsModal';
 import { UsageModal } from './components/UsageModal';
 import { FolderBrowserModal } from './components/FolderBrowserModal';
+import { NewSessionModal } from './components/NewSessionModal';
 import { RemoteAccessModal } from './components/RemoteAccessModal';
 import { RemoteLoginGate } from './components/RemoteLoginGate';
 import {
   HostConsoleDrawer,
   type PendingConsoleRequest,
 } from './components/HostConsoleDrawer';
+
+// 화면에는 최근 한두 줄만 보이므로 그 이상 쌓아 두지 않는다.
+const COUNCIL_ACTIVITY_LINES = 2;
 
 export function App() {
   const [authLoading, setAuthLoading] = useState(true);
@@ -52,12 +59,15 @@ export function App() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSession, setActiveSession] = useState<SessionState | null>(null);
   const [statusMessage, setStatusMessage] = useState('');
+  const [councilActivity, setCouncilActivity] = useState<Record<string, ActivityItem[]>>({});
+  const councilPhaseRef = useRef<CouncilPhase | undefined>(undefined);
   const [pathInput, setPathInput] = useState('');
   const [toast, setToast] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showUsage, setShowUsage] = useState(false);
   const [showSpecEditor, setShowSpecEditor] = useState(false);
   const [showFolderBrowser, setShowFolderBrowser] = useState(false);
+  const [showNewSession, setShowNewSession] = useState(false);
   const [showRemoteModal, setShowRemoteModal] = useState(false);
   const [showHostConsole, setShowHostConsole] = useState(false);
   const [pendingConsoleRun, setPendingConsoleRun] = useState<PendingConsoleRequest | null>(null);
@@ -162,70 +172,57 @@ export function App() {
     return unsubscribe;
   }, [authLoading, isAuthenticated]);
 
+  // SSE와 폴링이 같은 경로로 회의 상태를 반영해야 외부에서 시작한 회의도 똑같이 보인다.
+  const applyCouncil = useCallback(
+    (
+      sessionId: string,
+      next: { council: CouncilState; runStatus: SessionState['runStatus']; gateMessage?: string }
+    ) => {
+      const { council, runStatus, gateMessage } = next;
+      setActiveSession((prev) =>
+        prev && prev.id === sessionId ? { ...prev, council, runStatus, gateMessage } : prev
+      );
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === sessionId
+            ? { ...s, runStatus, councilPhase: council.phase, councilKind: council.kind }
+            : s
+        )
+      );
+      // 활동 줄은 단계가 바뀌면 의미가 없어진다. 남겨 두면 끝난 일을 하는 중으로 보인다.
+      if (councilPhaseRef.current !== council.phase) {
+        councilPhaseRef.current = council.phase;
+        setCouncilActivity({});
+      }
+    },
+    []
+  );
+
+  // 요청 중에 다른 세션을 골랐을 수 있으므로, 늦게 온 응답이 화면을 되돌리지 않게 한다.
+  const replaceSession = useCallback((next: SessionState) => {
+    setActiveSession((prev) => (prev && prev.id === next.id ? next : prev));
+  }, []);
+
   // SSE subscription for active Council session
   useEffect(() => {
     if (!activeSession || !isAuthenticated) return;
     const sessionId = activeSession.id;
     const projectPath = activeSession.projectPath;
+    setCouncilActivity({});
+    councilPhaseRef.current = activeSession.council?.phase;
 
     const unsubscribe = api.subscribeSessionEvents(sessionId, (evt: SSEEvent) => {
       if (evt.type === 'session_updated') {
         setActiveSession(evt.session);
         void api.listSessions(projectPath).then((r) => setSessions(r.sessions)).catch(() => {});
-      } else if (evt.type === 'turn_started') {
-        setActiveSession((prev) => {
-          if (!prev || prev.id !== evt.sessionId) return prev;
-          const exists = prev.turns.some((t) => t.id === evt.turn.id);
-          return {
-            ...prev,
-            turns: exists ? prev.turns : [...prev.turns, evt.turn],
-          };
-        });
-      } else if (evt.type === 'turn_delta') {
-        setActiveSession((prev) => {
-          if (!prev || prev.id !== evt.sessionId) return prev;
-          return {
-            ...prev,
-            turns: prev.turns.map((t) =>
-              t.id === evt.turnId ? { ...t, content: t.content + evt.chunk } : t
-            ),
-          };
-        });
-      } else if (evt.type === 'turn_activity') {
-        setActiveSession((prev) => {
-          if (!prev || prev.id !== evt.sessionId) return prev;
-          return {
-            ...prev,
-            turns: prev.turns.map((t) => {
-              if (t.id !== evt.turnId) return t;
-              const list = t.activities ?? [];
-              const nextList =
-                evt.item.kind === 'thinking' &&
-                list.length > 0 &&
-                list[list.length - 1].kind === 'thinking'
-                  ? [...list.slice(0, -1), evt.item]
-                  : [...list.slice(-39), evt.item];
-              return { ...t, activities: nextList };
-            }),
-          };
-        });
-      } else if (evt.type === 'turn_usage') {
-        setActiveSession((prev) => {
-          if (!prev || prev.id !== evt.sessionId) return prev;
-          return {
-            ...prev,
-            turns: prev.turns.map((t) =>
-              t.id === evt.turnId ? { ...t, model: evt.usage.model, usage: evt.usage } : t
-            ),
-          };
-        });
-      } else if (evt.type === 'turn_completed') {
-        setActiveSession((prev) => {
-          if (!prev || prev.id !== evt.sessionId) return prev;
-          return {
-            ...prev,
-            turns: prev.turns.map((t) => (t.id === evt.turn.id ? evt.turn : t)),
-          };
+      } else if (evt.type === 'council_updated') {
+        applyCouncil(evt.sessionId, evt);
+      } else if (evt.type === 'council_activity') {
+        setCouncilActivity((prev) => {
+          const list = prev[evt.actorId] ?? [];
+          const last = list[list.length - 1];
+          const kept = evt.item.kind === 'thinking' && last?.kind === 'thinking' ? list.slice(0, -1) : list;
+          return { ...prev, [evt.actorId]: [...kept, evt.item].slice(-COUNCIL_ACTIVITY_LINES) };
         });
       } else if (evt.type === 'relay_turn_started') {
         setActiveSession((prev) => {
@@ -349,7 +346,7 @@ export function App() {
     });
 
     return unsubscribe;
-  }, [activeSession?.id, activeSession?.projectPath, isAuthenticated, showToast]);
+  }, [activeSession?.id, activeSession?.projectPath, isAuthenticated, applyCouncil, showToast]);
 
   const [pickingFolder, setPickingFolder] = useState(false);
 
@@ -373,10 +370,10 @@ export function App() {
     setShowFolderBrowser(true);
   };
 
-  const handleCreateSession = async () => {
+  const handleCreateSession = () => setShowNewSession(true);
+
+  const createSession = async (title: string, mode: SessionMode) => {
     if (!project) return;
-    const title = prompt('새 세션 제목을 입력하세요 (예: 기능 구현 핸드오프)', '새 핸드오프 세션');
-    if (!title?.trim()) return;
     try {
       const readyIds = agents.filter((a) => a.enabled && a.installed).map((a) => a.id);
       const fallbackIds = agents.filter((a) => a.enabled).map((a) => a.id);
@@ -388,13 +385,14 @@ export function App() {
 
       const res = await api.createSession({
         projectPath: project.rootPath,
-        title: title.trim(),
+        title,
         agentA,
         agentB,
-        mode: 'relay',
+        mode,
       });
       setSessions(res.sessions);
       setActiveSession(res.session);
+      setShowNewSession(false);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
     }
@@ -454,8 +452,8 @@ export function App() {
     void patchActiveSession({ automationMode: next });
     showToast(
       next === 'semi-auto'
-        ? '⚡ 반자동 모드 ON (라운드·경미한 수정 자동 진행)'
-        : '🛡️ 안전 모드 ON (매 라운드·매 검수마다 정지 후 승인 대기)'
+        ? '반자동 모드로 바꿨습니다. 제작 · 검수에서 가벼운 지적은 자동으로 고치고 이어서 진행합니다.'
+        : '안전 모드로 바꿨습니다. 제작 · 검수에서 검수가 끝날 때마다 멈추고 승인을 기다립니다.'
     );
   };
 
@@ -531,7 +529,7 @@ export function App() {
             <h2 style={{ marginTop: 0 }}>작업할 프로젝트 폴더를 열어주세요</h2>
             <p style={{ color: '#8b98ab', marginBottom: 18 }}>
               Git 저장소(코드 프로젝트)와 비-Git 로컬 폴더(기획서·문서 모음) 모두 자동으로 감지합니다.
-              핸드오프·토론·검수 기록은 해당 폴더 안의 <code>.ai-council/</code>에 마크다운으로 깔끔하게 보관됩니다.
+              핸드오프·회의·검수 기록은 해당 폴더 안의 <code>.ai-council/</code>에 마크다운으로 깔끔하게 보관됩니다.
             </p>
             <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginBottom: 14, flexWrap: 'wrap' }}>
               <button className="btn-primary" onClick={handleOpenFolderChooser}>
@@ -588,7 +586,7 @@ export function App() {
                 <h2 style={{ marginTop: 0 }}>{project.name}</h2>
                 <p style={{ color: '#8b98ab' }}>
                   새 세션을 만들어 <strong>Claude · AGY · Codex</strong>를 원하는 순서와 인원으로
-                  조합해 핸드오프 &amp; 코드 인수인계를 바로 시작해 보세요.
+                  조합해 핸드오프나 회의를 바로 시작해 보세요.
                 </p>
                 <button className="btn-primary" onClick={handleCreateSession}>
                   <Plus size={15} />첫 세션 만들기
@@ -651,52 +649,18 @@ export function App() {
               onOpenSettings={() => setShowSettings(true)}
               onOpenUsage={() => setShowUsage(true)}
             />
-          ) : activeSession.mode === 'debate' ? (
-            <DebateView
+          ) : activeSession.mode === 'council' || activeSession.mode === 'debate' ? (
+            <CouncilView
+              key={activeSession.id}
               session={activeSession}
               agents={agents}
-              rolePresets={config?.rolePresets ?? []}
-              slashCommands={slashCommands}
-              statusMessage={statusMessage}
+              activity={councilActivity}
               onPatchSession={(p) => void patchActiveSession(p)}
-              onRunDebate={(steering, ultraBoost) =>
-                void api
-                  .runDebate(activeSession.id, {
-                    projectPath: activeSession.projectPath,
-                    userSteering: steering,
-                    ultraBoost,
-                  })
-                  .catch((err) => showToast(err instanceof Error ? err.message : String(err)))
-              }
-              onRunThirdOpinion={(agentId, steering, ultraBoost) =>
-                void api
-                  .runThirdOpinion(activeSession.id, {
-                    projectPath: activeSession.projectPath,
-                    agentId,
-                    userSteering: steering,
-                    ultraBoost,
-                  })
-                  .catch((err) => showToast(err instanceof Error ? err.message : String(err)))
-              }
-              onRetryTurn={(turnId, ultraBoost) =>
-                void api
-                  .retryDebateTurn(activeSession.id, {
-                    projectPath: activeSession.projectPath,
-                    turnId,
-                    ultraBoost,
-                  })
-                  .catch((err) => showToast(err instanceof Error ? err.message : String(err)))
-              }
-              onFinalize={() =>
-                void api
-                  .finalizeDebate(activeSession.id, { projectPath: activeSession.projectPath })
-                  .catch((err) => showToast(err instanceof Error ? err.message : String(err)))
-              }
-              onAbort={() => void api.abortSession(activeSession.id)}
+              onSessionReplaced={replaceSession}
+              onCouncilLoaded={applyCouncil}
               onOpenSpecEditor={() => setShowSpecEditor(true)}
-              onRunInShell={runCommandInWebConsole}
-              onOpenSettings={() => setShowSettings(true)}
-              onOpenUsage={() => setShowUsage(true)}
+              onSwitchToBuild={() => handleSelectCouncilMode('build')}
+              onShowToast={showToast}
             />
           ) : (
             <BuildView
@@ -738,7 +702,7 @@ export function App() {
               }
               onAbort={() => void api.abortSession(activeSession.id)}
               onOpenSpecEditor={() => setShowSpecEditor(true)}
-              onSwitchToDebate={() => handleSelectCouncilMode('debate')}
+              onSwitchToCouncil={() => handleSelectCouncilMode('council')}
               onRunInShell={runCommandInWebConsole}
               onOpenSettings={() => setShowSettings(true)}
               onOpenUsage={() => setShowUsage(true)}
@@ -813,6 +777,14 @@ export function App() {
             void openProjectByPath(selected);
           }}
           onClose={() => setShowFolderBrowser(false)}
+        />
+      )}
+
+      {showNewSession && project && (
+        <NewSessionModal
+          initialMode={activeSession?.mode ?? 'relay'}
+          onCreate={createSession}
+          onClose={() => setShowNewSession(false)}
         />
       )}
 

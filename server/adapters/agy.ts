@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 import type { ActivityItem, TurnUsage } from '../../shared/types.js';
 import type { AgentAdapter, AgentRunRequest, AgentRunResult } from './types.js';
 import { findBinary, killProcessTree, spawnCrossPlatform } from '../utils/windows.js';
-import { COUNCIL_DIR_NAME } from '../workspace/files.js';
+import { COUNCIL_DIR_NAME, ensureCouncilRoot } from '../workspace/files.js';
 import { createEmptyUsage, detectRateLimit } from '../usage/tracker.js';
 
 function pickNum(obj: Record<string, unknown> | undefined, keys: string[]): number {
@@ -63,10 +63,16 @@ export class AgyAdapter implements AgentAdapter {
       req.onActivity?.(item);
     };
 
+    // AGY에는 도구를 끄는 플래그가 없어 안내문으로만 제한한다(강제가 아니라 요청).
+    const toolPolicy = req.toolPolicy ?? 'default';
     const readOnlyNotice =
-      req.permissionMode === 'read-only'
-        ? '[검토·토론 모드 규칙: 외부 엔진 소스나 참고 경로까지 자유롭게 읽고 조사할 수 있지만, 프로젝트의 원본 소스/문서 파일은 직접 수정하지 말고 최종 검토 의견을 이 응답 텍스트로 출력하세요. 별도 계획 파일(implementation_plan.md)은 만들지 마세요.]\n\n'
-        : '';
+      req.permissionMode !== 'read-only'
+        ? ''
+        : toolPolicy === 'none'
+          ? '[규칙: 파일을 읽거나 명령을 실행하지 말고, 이 요청에 담긴 자료만으로 답하세요. 프로젝트 파일을 수정하거나 새 파일(implementation_plan.md 포함)을 만들지 마세요.]\n\n'
+          : toolPolicy === 'read-light'
+            ? '[규칙: 근거 확인에 필요한 파일 읽기 · 찾기만 하고, 명령 실행이나 파일 수정은 하지 마세요. 최종 답은 이 응답 텍스트로 출력하고 별도 계획 파일(implementation_plan.md)은 만들지 마세요.]\n\n'
+            : '[검토 모드 규칙: 외부 엔진 소스나 참고 경로까지 자유롭게 읽고 조사할 수 있지만, 프로젝트의 원본 소스/문서 파일은 직접 수정하지 말고 최종 검토 의견을 이 응답 텍스트로 출력하세요. 별도 계획 파일(implementation_plan.md)은 만들지 마세요.]\n\n';
 
     const ultraPrefix = req.ultraBoost
       ? req.permissionMode === 'read-only'
@@ -85,10 +91,14 @@ export class AgyAdapter implements AgentAdapter {
       let promptArg = fullPrompt;
       if (fullPrompt.length > MAX_INLINE_PROMPT_CHARS) {
         const tmpDir = path.join(req.cwd, COUNCIL_DIR_NAME, '.tmp');
+        await ensureCouncilRoot(req.cwd);
         await fs.mkdir(tmpDir, { recursive: true });
         promptTempFile = path.join(tmpDir, `agy-prompt-${crypto.randomUUID()}.md`);
         await fs.writeFile(promptTempFile, fullPrompt, 'utf8');
-        promptArg = `${readOnlyNotice}다음 파일에 적힌 전체 지시와 컨텍스트를 먼저 읽고 그대로 수행하세요: ${promptTempFile}`;
+        // 긴 요청은 파일로 넘기므로, 도구를 쓰지 말라는 안내와 충돌하지 않게 이 파일 읽기만 예외로 둔다.
+        const fileOnlyNote =
+          toolPolicy === 'none' ? ' (이 파일을 읽는 것 말고는 다른 파일을 읽거나 명령을 실행하지 마세요.)' : '';
+        promptArg = `${readOnlyNotice}다음 파일에 적힌 전체 지시와 컨텍스트를 먼저 읽고 그대로 수행하세요${fileOnlyNote}: ${promptTempFile}`;
       }
 
       const args: string[] = [

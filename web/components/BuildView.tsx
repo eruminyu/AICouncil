@@ -43,7 +43,7 @@ interface BuildViewProps {
   onRollbackAttempt: (attemptId: string) => void;
   onAbort: () => void;
   onOpenSpecEditor: () => void;
-  onSwitchToDebate: () => void;
+  onSwitchToCouncil: () => void;
   onRunInShell: (command: string, shell?: HostShellKind) => void;
   onOpenSettings: () => void;
   onOpenUsage: () => void;
@@ -286,7 +286,7 @@ export function BuildView({
   onRollbackAttempt,
   onAbort,
   onOpenSpecEditor,
-  onSwitchToDebate,
+  onSwitchToCouncil,
   onRunInShell,
   onOpenSettings,
   onOpenUsage,
@@ -461,12 +461,12 @@ export function BuildView({
           <div className="empty-box" style={{ margin: 'auto', maxWidth: 540 }}>
             <h3 style={{ marginTop: 0, color: '#e6edf3' }}>아직 등록된 TASKS 체크리스트가 없습니다</h3>
             <p>
-              <strong>기획 · 토론 모드</strong>에서 토론을 마무리하고 <strong>SPEC + TASKS로 확정</strong>하거나,
+              <strong>회의</strong> 탭에서 결론을 낸 뒤 <strong>수정 목록을 TASKS로 내보내기</strong>를 누르거나,
               직접 SPEC/TASKS를 입력해 태스크 단위 자동 검수 워크플로우를 시작할 수 있습니다.
             </p>
             <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginTop: 12 }}>
-              <button className="btn-primary" onClick={onSwitchToDebate}>
-                토론 모드로 이동
+              <button className="btn-primary" onClick={onSwitchToCouncil}>
+                회의 탭으로 이동
               </button>
               <button onClick={onOpenSpecEditor}>SPEC · TASKS 직접 작성</button>
             </div>

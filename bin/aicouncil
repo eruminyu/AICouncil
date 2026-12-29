@@ -1,0 +1,9 @@
+#!/bin/sh
+# AICouncil 명령줄 도구. 빌드 결과(dist)를 실행한다 — 처음이거나 소스를 고친 뒤에는 npm run build 가 필요하다.
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
+CLI="$DIR/dist/server/server/cli.js"
+if [ ! -f "$CLI" ]; then
+  echo "AICouncil이 아직 빌드되지 않았습니다. $DIR 에서 npm run build 를 먼저 실행해 주세요." >&2
+  exit 1
+fi
+exec node "$CLI" "$@"

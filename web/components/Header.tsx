@@ -149,11 +149,12 @@ export function Header({
           </button>
 
           <button
-            className={`mode-tab ${mode === 'debate' ? 'active' : ''}`}
-            onClick={() => onSelectCouncilMode('debate')}
+            className={`mode-tab ${mode === 'council' || mode === 'debate' ? 'active' : ''}`}
+            onClick={() => onSelectCouncilMode('council')}
+            title="사회자 AI가 진행하는 회의로 문서를 점검하거나 선택지를 비교합니다"
           >
             <MessageSquare size={14} />
-            기획 · 토론
+            회의
           </button>
 
           <button
@@ -173,8 +174,8 @@ export function Header({
             aria-checked={isSemiAuto}
             title={
               isSemiAuto
-                ? '반자동 모드(ON): 토론 2라운드 자동 진행 / 검수 경미한 지적 최대 2회 자동 수정 후 보고 (클릭하여 안전 모드로 전환)'
-                : '안전 모드(OFF): 토론 1라운드마다, 태스크 검수마다 멈추고 사용자 승인 대기 (클릭하여 반자동 모드로 전환)'
+                ? '제작 · 검수 탭에만 적용됩니다. 지금은 반자동 모드: 검수에서 나온 가벼운 지적은 정해 둔 횟수까지 자동으로 고칩니다. (클릭하면 안전 모드로 전환)'
+                : '제작 · 검수 탭에만 적용됩니다. 지금은 안전 모드: 태스크 검수가 끝날 때마다 멈추고 승인을 기다립니다. (클릭하면 반자동 모드로 전환)'
             }
           >
             <span className="switch-label">

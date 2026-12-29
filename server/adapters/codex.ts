@@ -65,9 +65,19 @@ export class CodexAdapter implements AgentAdapter {
         args.push('--output-schema', schemaFile);
       }
 
+      // Windows 샌드박스 문제로 권한을 다 열어 두는 구조라, 도구 제한은 안내문으로만 건다(강제가 아니라 요청).
+      const toolNotice =
+        req.permissionMode !== 'read-only'
+          ? ''
+          : req.toolPolicy === 'none'
+            ? '[규칙: 명령을 실행하거나 파일을 읽지 말고, 이 요청에 담긴 자료만으로 답하세요. 파일을 수정하지 마세요.]\n\n'
+            : req.toolPolicy === 'read-light'
+              ? '[규칙: 근거 확인에 필요한 파일 읽기 · 찾기만 하고, 파일을 수정하거나 새로 만들지 마세요.]\n\n'
+              : '';
+
       const fullPrompt = req.systemPrompt.trim()
-        ? `[역할 및 규칙]\n${req.systemPrompt.trim()}\n\n[요청]\n${req.prompt}`
-        : req.prompt;
+        ? `${toolNotice}[역할 및 규칙]\n${req.systemPrompt.trim()}\n\n[요청]\n${req.prompt}`
+        : `${toolNotice}${req.prompt}`;
 
       emitActivity(
         'info',

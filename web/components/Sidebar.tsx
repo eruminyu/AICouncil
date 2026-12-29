@@ -13,7 +13,15 @@ import {
   Loader2,
   Pin,
 } from 'lucide-react';
-import type { FileNode, SessionState, SessionSummary, TaskItem } from '../../shared/types';
+import { COUNCIL_PHASE_LABEL } from '../../shared/councilLabels';
+import type { FileNode, SessionMode, SessionState, SessionSummary, TaskItem } from '../../shared/types';
+
+const MODE_LABEL: Record<SessionMode, string> = {
+  relay: '릴레이',
+  council: '회의',
+  debate: '예전 토론',
+  build: '제작',
+};
 
 interface SidebarProps {
   sessions: SessionSummary[];
@@ -149,12 +157,14 @@ export function Sidebar({
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div className="session-item-title">{s.title}</div>
                   <div className="session-item-meta">
-                    <span>
-                      {s.mode === 'relay' ? '릴레이' : s.mode === 'debate' ? '토론' : '제작'}
-                    </span>
-                    <span>
-                      · 턴 {s.mode === 'relay' ? (s.relayTurnCount ?? 0) : s.turnCount}
-                    </span>
+                    <span>{MODE_LABEL[s.mode]}</span>
+                    {s.mode === 'council' ? (
+                      s.councilPhase && <span>· {COUNCIL_PHASE_LABEL[s.councilPhase]}</span>
+                    ) : (
+                      <span>
+                        · 턴 {s.mode === 'relay' ? (s.relayTurnCount ?? 0) : s.turnCount}
+                      </span>
+                    )}
                     {s.tasksTotal > 0 && (
                       <span>
                         · 태스크 {s.tasksDone}/{s.tasksTotal}
@@ -192,7 +202,7 @@ export function Sidebar({
           <div className="sidebar-scroll">
             {activeSession.tasks.length === 0 ? (
               <div className="muted-italic" style={{ padding: 8, fontSize: 12 }}>
-                토론에서 SPEC+TASKS를 확정하거나 직접 작성하세요.
+                회의 결론의 수정 목록을 TASKS로 내보내거나 직접 작성하세요.
               </div>
             ) : (
               activeSession.tasks.map((task) => {

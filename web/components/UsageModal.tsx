@@ -29,6 +29,8 @@ const AGENT_COLOR: Record<AgentId, { label: string; color: string; badge: string
 
 const MODE_LABEL: Record<string, string> = {
   relay: '릴레이',
+  council: '회의',
+  // 예전 실행 기록에 남아 있는 값이라 지우면 기록이 영문 그대로 보인다.
   debate: '토론',
   build: '제작·검수',
 };
@@ -283,7 +285,7 @@ export function UsageModal({
 
               {!summary || summary.byModel.length === 0 ? (
                 <div style={{ fontSize: 12.5, color: 'var(--text-muted)', padding: '14px 4px' }}>
-                  선택한 기간에 기록된 실행 내역이 아직 없습니다. 릴레이·토론·제작/검수 턴을 실행하면
+                  선택한 기간에 기록된 실행 내역이 아직 없습니다. 릴레이·회의·제작/검수를 실행하면
                   모델별 토큰 사용량이 실시간으로 표시됩니다.
                 </div>
               ) : (
