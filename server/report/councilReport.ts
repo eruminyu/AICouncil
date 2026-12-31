@@ -7,6 +7,7 @@ import type {
   CouncilIssue,
   CouncilIssueStatus,
   CouncilKind,
+  CouncilLineup,
   CouncilParticipant,
   CouncilSeverity,
   CouncilState,
@@ -31,7 +32,9 @@ import {
   COUNCIL_STEPS,
   COUNCIL_REPLY_HINT,
   councilBuiltinGlossary,
+  councilLineupText,
   councilReplyParts,
+  councilSeatText,
   councilStatusHints,
   councilStatusLabels,
   councilStepIndex,
@@ -718,9 +721,27 @@ function isPastCheckpoint(council: CouncilState, upTo?: ReportCheckpoint): boole
   return index > (upTo === 'plan' ? 0 : 3);
 }
 
+/** 회의를 시작할 때 사용자가 고른 모델 조합과 추론 강도를 한 줄로. 그 기록이 없는 예전 회의에서는 빈 글자다. */
+function lineupLine(council: CouncilState): string {
+  const lineup = council.lineup;
+  if (!lineup) return '';
+  return `모델 조합 ${str(lineup.presetLabel)} · 추론 강도 ${str(lineup.effortLabel)} — ${councilLineupText(council)}`;
+}
+
+/** 고른 대로 맞추지 못한 것(그 모델이 받지 않는 강도 등). 조용히 바뀐 채 넘어가지 않게 눈에 띄는 상자로 적는다. */
+function renderLineupNotes(pen: Pen, lineup: CouncilLineup): string {
+  const notes = pen.bullets(list(lineup.notes));
+  return notes ? `<div class="alert"><h3>고른 대로 맞추지 못한 것</h3>${notes}</div>\n` : '';
+}
+
 function renderParticipants(pen: Pen, council: CouncilState, showSummary: boolean): string {
+  const lineup = council.lineup;
+  // 시작할 때 모델 · 추론 강도를 고른 회의는 빈 값도 "그 도구의 기본값"을 고른 것이라 그렇게 적는다.
+  // 그 기록이 없는 예전 회의는 따로 정한 값만 적는다(빈 칸은 그때의 설정값이라 지금은 알 수 없다).
   const tool = (agentId: AgentId, model?: string, effort?: string) =>
-    [pen.plain(label(AGENT_LABEL, agentId)), pen.plain(model), pen.plain(effort)].filter(Boolean).join(' · ');
+    lineup
+      ? `${pen.plain(label(AGENT_LABEL, agentId))} · ${pen.plain(councilSeatText({ model, effort }))}`
+      : [pen.plain(label(AGENT_LABEL, agentId)), pen.plain(model), pen.plain(effort)].filter(Boolean).join(' · ');
   const rows = pen.each(
     list(council.participants),
     (p) => {
@@ -738,7 +759,10 @@ function renderParticipants(pen: Pen, council: CouncilState, showSummary: boolea
     ? `<tr><td><b>사회자</b></td><td>${tool(m.agentId, m.modelOverride, m.effortOverride)}</td><td>회의 진행과 정리</td><td></td><td></td></tr>\n`
     : '';
   if (!rows && !moderator) return '';
-  return `<section>\n<h2>참석자</h2>\n<div class="scroll"><table><thead><tr><th scope="col">이름</th><th scope="col">도구 · 모델</th><th scope="col">맡은 관점</th><th scope="col">상태</th><th scope="col">한 줄 총평</th></tr></thead><tbody>\n${moderator}${rows}</tbody></table></div>\n</section>\n`;
+  const chosen = lineup
+    ? `<p>모델 조합 <b>${pen.plain(lineup.presetLabel)}</b> · 추론 강도 <b>${pen.plain(lineup.effortLabel)}</b> <span class="note">회의를 시작할 때 고른 값입니다. 자리마다 실제로 쓴 모델과 강도는 아래 표에 있습니다.</span></p>\n${renderLineupNotes(pen, lineup)}`
+    : '';
+  return `<section>\n<h2>참석자</h2>\n${chosen}<div class="scroll"><table><thead><tr><th scope="col">이름</th><th scope="col">도구 · 모델 · 추론 강도</th><th scope="col">맡은 관점</th><th scope="col">상태</th><th scope="col">한 줄 총평</th></tr></thead><tbody>\n${moderator}${rows}</tbody></table></div>\n</section>\n`;
 }
 
 function renderFooter(pen: Pen, input: CouncilReportInput, generatedAt: string): string {
@@ -953,7 +977,7 @@ ${head}<title>${bare.plain(title)}</title>
 <header>
 <h1>${bare.plain(title)}</h1>
 <p class="lead"><b>${escapeHtml(label(COUNCIL_KIND_LABEL, council.kind))}</b> — ${escapeHtml(label(COUNCIL_KIND_HINT, council.kind))}</p>
-${renderSteps(council, stepView(council, past ? opts.upTo : undefined))}<div class="status ${status.tone}"><b>${escapeHtml(status.title)}</b><p>${bare.rich(status.detail)}</p></div>
+${lineupLine(council) ? `<p class="note">${bare.plain(lineupLine(council))}</p>\n` : ''}${renderSteps(council, stepView(council, past ? opts.upTo : undefined))}<div class="status ${status.tone}"><b>${escapeHtml(status.title)}</b><p>${bare.rich(status.detail)}</p></div>
 ${refresh ? `<p class="note">진행 중 — ${refresh}초마다 새로고침</p>\n` : ''}${caps === FULL ? '' : '<p class="note">내용이 너무 길어 원래 의견 전문 등 일부를 줄였습니다. 전체 내용은 단독 보고서 파일에서 볼 수 있습니다.</p>\n'}</header>
 <main>
 ${sections || `<section class="first">\n${renderAgenda(penFor(), input)}</section>\n`}${renderParticipants(penFor(), council, opts.upTo !== 'plan')}<section>
@@ -1011,6 +1035,8 @@ export function renderCouncilMarkdown(input: CouncilReportInput): string {
     [
       `- 종류: ${label(COUNCIL_KIND_LABEL, council.kind)}`,
       `- 상태: ${label(COUNCIL_PHASE_LABEL, council.phase)} — ${md(status.title)}. ${md(status.detail)}`,
+      ...(lineupLine(council) ? [`- 모델: ${md(lineupLine(council))}`] : []),
+      ...list(council.lineup?.notes).map((note) => `- 알림: ${md(note)}`),
     ].join('\n'),
   );
 

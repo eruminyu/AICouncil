@@ -322,12 +322,51 @@ export interface CouncilLimits {
   moderatorTimeoutSec: number;
 }
 
+// ── 회의에 쓸 모델과 추론 강도 ──
+// 회의는 "어떤 모델로, 어느 깊이로" 돌릴지를 사용자가 정한 뒤에만 시작한다.
+// 정하지 않고 시작하면 도구마다 제 기본 모델로 돌아서, 사용량과 답의 깊이가 사용자가 모르는 사이에 정해진다.
+
+/** 추론 강도. 도구 · 모델마다 받는 범위가 달라서, 고른 값을 받지 않는 모델은 가장 가까운 낮은 값으로 맞춘다. */
+export type CouncilEffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+/** 설정에 저장해 두는 모델 조합. 회의를 시작할 때 이름으로 고른다. */
+export interface CouncilLineupPreset {
+  id: string; // 명령줄에서 부르는 이름(영문 소문자 · 숫자 · -)
+  label: string; // 사용자에게 보이는 이름
+  description?: string;
+  // 도구별 모델. 빠진 도구는 설정에 정해 둔 모델을 쓴다.
+  // AGY는 추론 강도가 모델 이름 끝에 붙어서(gemini-helium-low), 회의를 시작할 때 고른 강도의 이름으로 바꿔 쓴다.
+  models: Partial<Record<AgentId, string>>;
+  // 사회자 모델. 없으면 사회자를 맡은 도구의 models 값을 쓴다.
+  moderatorModel?: string;
+}
+
+/** 한 자리에 확정된 모델과 추론 강도. 빈 글자는 "그 도구의 기본값"이고, 설정값으로 돌아가지 않는다. */
+export interface CouncilSeat {
+  model: string;
+  effort: string;
+}
+
+/** 회의를 시작할 때 사용자가 고른 것과, 그것을 자리마다 풀어 놓은 결과. */
+export interface CouncilLineup {
+  preset: string; // 'config'(설정값 그대로) · 'custom'(자리마다 직접) · 조합의 id
+  presetLabel: string;
+  effort: string; // 'config'(설정값 그대로) · 추론 강도
+  effortLabel: string;
+  // 참석자 자리. 같은 도구를 여러 번 앉혀도 값은 하나다.
+  agents: Partial<Record<AgentId, CouncilSeat>>;
+  moderator: CouncilSeat;
+  // 고른 대로 맞추지 못해 바꾼 것. 사용자에게 그대로 알린다.
+  notes: string[];
+}
+
 export interface CouncilDefaults {
   moderatorAgent: AgentId;
   moderatorModel?: string;
   moderatorEffort?: string;
   autoApproveBrief: boolean;
   limits: CouncilLimits;
+  lineups: CouncilLineupPreset[];
 }
 
 export interface CouncilParticipant {
@@ -462,6 +501,9 @@ export interface CouncilState {
   participants: CouncilParticipant[];
   limits: CouncilLimits;
   autoApproveBrief: boolean;
+  // 시작할 때 사용자가 고른 모델 조합과 추론 강도. 이 칸이 생기기 전의 회의 기록에는 없다.
+  // 있으면 참석자 · 사회자의 modelOverride / effortOverride 는 빈 글자까지 그대로 쓰는 확정값이다.
+  lineup?: CouncilLineup;
   brief?: CouncilBrief;
   findings: CouncilFinding[];
   participantSummaries: Record<string, string>; // 참석자 id → 한 줄 총평

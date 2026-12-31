@@ -1,6 +1,7 @@
 import type {
   AgentId,
   CouncilCheckpoint,
+  CouncilEffortLevel,
   CouncilIssue,
   CouncilIssueStatus,
   CouncilKind,
@@ -9,6 +10,7 @@ import type {
   CouncilPosition,
   CouncilSeverity,
   CouncilStance,
+  CouncilState,
 } from './types.js';
 
 // 앱 화면 · HTML 보고서 · 명령줄 출력이 같은 낱말을 쓰도록 한곳에 모아 둔다.
@@ -222,6 +224,76 @@ export const COUNCIL_AGENT_LABEL: Record<AgentId, string> = {
   agy: 'AGY',
   codex: 'Codex',
 };
+
+// ── 모델 조합과 추론 강도 ──
+
+// 낮은 것부터 높은 것 순서. 고른 강도를 받지 않는 모델은 이 순서에서 가장 가까운 낮은 값으로 맞춘다.
+export const COUNCIL_EFFORT_LEVELS: CouncilEffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+export const COUNCIL_EFFORT_LABEL: Record<CouncilEffortLevel, string> = {
+  low: '낮음',
+  medium: '보통',
+  high: '높음',
+  xhigh: '매우 높음',
+  max: '최대',
+};
+
+export const COUNCIL_EFFORT_HINT: Record<CouncilEffortLevel, string> = {
+  low: '빠르고 사용량이 적습니다. 간단한 확인에 맞습니다.',
+  medium: '속도와 깊이의 균형입니다.',
+  high: '더 오래 생각합니다. 시간과 사용량이 늘어납니다.',
+  xhigh: '아주 오래 생각합니다. 시간과 사용량이 크게 늘어납니다.',
+  max: '도구가 허용하는 가장 깊은 강도입니다. 가장 느리고 사용량이 가장 많습니다.',
+};
+
+// 조합 · 강도 자리에 쓰는 특별한 이름. 설정에 저장하는 조합은 이 이름을 쓸 수 없다.
+export const COUNCIL_LINEUP_CONFIG = 'config';
+export const COUNCIL_LINEUP_CUSTOM = 'custom';
+export const COUNCIL_LINEUP_CONFIG_LABEL = '설정값 그대로';
+export const COUNCIL_LINEUP_CUSTOM_LABEL = '자리마다 직접';
+
+// AGY의 모델 이름 끝에 붙는 추론 강도(gemini-helium-low). 이름에 강도가 들어 있으면 따로 적지 않는다.
+const EFFORT_IN_MODEL_NAME = /-(low|medium|high|xhigh|max)$/i;
+
+/** 자리 하나의 모델 · 추론 강도를 사람이 읽는 글로 쓴다. 빈 값은 그 도구의 기본값이다. */
+export function councilSeatText(seat: { model?: string; effort?: string } | undefined): string {
+  const model = seat?.model?.trim() ?? '';
+  const effort = seat?.effort?.trim() ?? '';
+  if (model && EFFORT_IN_MODEL_NAME.test(model)) return model;
+  return `${model || '기본 모델'} · ${effort || '기본 강도'}`;
+}
+
+/**
+ * 회의에 확정된 자리별 모델 · 추론 강도. 화면 · 문서 · 명령줄이 같은 글로 보여 주도록 한곳에서 만든다.
+ * 시작할 때 고른 기록(lineup)이 아니라 지금 참석자 · 사회자에 적힌 값을 읽는다. 사회자가 도중에 바뀌면 바뀐 쪽이 보여야 한다.
+ */
+export function councilLineupSeats(
+  council: Pick<CouncilState, 'lineup' | 'participants' | 'moderator'>
+): Array<{ name: string; text: string }> {
+  if (!council.lineup) return [];
+  const rows: Array<{ name: string; text: string }> = [];
+  const seen = new Set<AgentId>();
+  for (const p of council.participants) {
+    if (seen.has(p.agentId)) continue;
+    seen.add(p.agentId);
+    rows.push({
+      name: COUNCIL_AGENT_LABEL[p.agentId] ?? p.agentId,
+      text: councilSeatText({ model: p.modelOverride, effort: p.effortOverride }),
+    });
+  }
+  rows.push({
+    name: `사회자(${COUNCIL_AGENT_LABEL[council.moderator.agentId] ?? council.moderator.agentId})`,
+    text: councilSeatText({ model: council.moderator.modelOverride, effort: council.moderator.effortOverride }),
+  });
+  return rows;
+}
+
+/** 위 내용을 한 줄로. 예: "Claude Code haiku · low / AGY gemini-helium-low / 사회자(Claude Code) haiku · low" */
+export function councilLineupText(council: Pick<CouncilState, 'lineup' | 'participants' | 'moderator'>): string {
+  return councilLineupSeats(council)
+    .map((row) => `${row.name} ${row.text}`)
+    .join(' / ');
+}
 
 export const COUNCIL_PARTICIPANT_STATUS_LABEL: Record<CouncilParticipant['status'], string> = {
   pending: '대기',

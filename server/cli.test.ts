@@ -127,6 +127,9 @@ const exists = (target: string) =>
     () => false
   );
 
+// 회의를 시작하려면 모델 조합과 추론 강도를 반드시 적어야 한다. 흐름만 보는 테스트는 설정값 그대로를 고른다.
+const LINEUP = ['--lineup', 'config', '--effort', 'config'];
+
 test('명령줄: 시작 → 목적서 확인 → 다시 쓰기 → 승인 → 결론, 그리고 결과물을 꺼내는 명령들', async () => {
   const project = await makeProject();
   const at = ['--project', project];
@@ -134,7 +137,7 @@ test('명령줄: 시작 → 목적서 확인 → 다시 쓰기 → 승인 → �
   const agendaFile = path.join(SANDBOX, 'agenda.md');
   await fs.writeFile(agendaFile, `\uFEFF${DEMO_AGENDA}\n`, 'utf8');
 
-  const started = await cli(['council', 'start', ...at, '--kind', 'review', '--agenda-file', agendaFile, '--file', 'docs/save-plan.md', '--title', '저장 계획 검토', '--json']);
+  const started = await cli(['council', 'start', ...at, ...LINEUP, '--kind', 'review', '--agenda-file', agendaFile, '--file', 'docs/save-plan.md', '--title', '저장 계획 검토', '--json']);
   assert.equal(started.code, 0, started.stderr);
   const id: string = started.json.sessionId;
   assert.match(id, /^\d{8}-\d{6}_council-[0-9a-f]{4}$/, '명령줄로 만든 세션 이름은 영문 · 숫자뿐이다');
@@ -142,6 +145,11 @@ test('명령줄: 시작 → 목적서 확인 → 다시 쓰기 → 승인 → �
   assert.equal(started.json.phase, 'awaiting_brief');
   assert.equal(started.json.waitingFor, 'brief');
   assert.equal(started.json.running, false);
+  assert.equal(
+    started.json.lineup.text,
+    '모델 조합 설정값 그대로 · 추론 강도 설정값 그대로 — Claude Code 기본 모델 · medium / AGY 기본 모델 · 기본 강도 / Codex 기본 모델 · 기본 강도 / 사회자(Claude Code) 기본 모델 · medium',
+    '어떤 모델 · 추론 강도로 도는지 시작한 쪽이 사용자에게 그대로 전할 수 있게 한 줄로 준다'
+  );
   assert.deepEqual(started.json.nextActions, ['continue', 'revise', 'report', 'abort']);
   assert.match(started.stdout, /^[\x00-\x7e]*$/, 'JSON 출력에는 터미널 설정에 따라 깨질 수 있는 글자가 없다');
   assert.match(started.stderr, /^· \[/m, '진행 기록은 결과(stdout)와 섞이지 않게 stderr로 낸다');
@@ -262,7 +270,7 @@ test('명령줄: 시작 → 목적서 확인 → 다시 쓰기 → 승인 → �
 test('명령줄: 잘못 부르면 이유와 종료 코드로 알리고, 열리지 못한 회의는 목록에 남기지 않는다', async () => {
   const project = await makeProject();
   const at = ['--project', project];
-  const start = ['council', 'start', ...at, '--kind', 'review'];
+  const start = ['council', 'start', ...at, ...LINEUP, '--kind', 'review'];
 
   const [noAgenda, outside, lonely, missing, unknown, noProject] = await Promise.all([
     cli([...start, '--json']),
@@ -286,10 +294,107 @@ test('명령줄: 잘못 부르면 이유와 종료 코드로 알리고, 열리�
   assert.equal(unknown.stdout, '');
   assert.equal(noProject.code, 2);
 
+  // 모델 조합과 추론 강도는 회의마다 사용자가 정한다. 없으면 시작하지 않고, 부른 쪽이 사용자에게 물어야 한다고 알린다.
+  const bare = ['council', 'start', ...at, '--kind', 'review', '--agenda', '검토', '--file', 'docs/save-plan.md'];
+  const [noLineup, noEffort, human, badPreset, badEffort, badSeat, otherSeat, customMissing] = await Promise.all([
+    cli([...bare, '--json']),
+    cli([...bare, '--lineup', 'light', '--auto-approve', '--json']),
+    cli(bare),
+    cli([...bare, '--lineup', 'turbo', '--effort', 'high', '--json']),
+    cli([...bare, '--lineup', 'light', '--effort', 'extreme', '--json']),
+    cli([...bare, '--lineup', 'light', '--effort', 'high', '--seat', 'codex', '--json']),
+    cli([...bare, '--lineup', 'light', '--effort', 'high', '--participants', 'claude,agy', '--seat', 'codex=gpt-6.2-sol', '--json']),
+    cli([...bare, '--lineup', 'custom', '--effort', 'high', '--seat', 'claude=opus', '--json']),
+  ]);
+  assert.deepEqual([noLineup.code, noLineup.json.ok, noLineup.json.needsLineup, noLineup.json.missing], [2, false, true, ['lineup', 'effort']]);
+  assert.match(noLineup.json.error, /모델 조합과 추론 강도를 정해야 회의를 시작할 수 있습니다.*사용자에게 물은 뒤 --lineup <조합> --effort <강도> 를 붙여/);
+  assert.deepEqual([noEffort.code, noEffort.json.needsLineup, noEffort.json.missing], [2, true, ['effort']], '하나만 골라도, 확인 없이 끝까지 가라고 해도 시작하지 않는다');
+  assert.equal(human.code, 2);
+  assert.match(human.stderr, /오류: 모델 조합과 추론 강도를 정해야/);
+  for (const [result, pattern] of [
+    [badPreset, /모델 조합을 찾지 못했습니다: turbo\. 고를 수 있는 이름: config, light, deep, custom/],
+    [badEffort, /알 수 없는 추론 강도입니다: extreme/],
+    [badSeat, /--seat 는 "자리=모델" 또는 "자리=모델@강도" 꼴로/],
+    [otherSeat, /"codex" 자리는 이 회의에 없습니다/],
+    [customMissing, /자리마다 직접 고를 때는 모든 자리의 모델이 필요합니다\. 빠진 자리: agy\(AGY\), codex\(Codex\), moderator/],
+  ] as const) {
+    assert.equal(result.code, 2, result.stdout);
+    assert.match(result.json.error, pattern);
+    assert.equal(result.json.needsLineup, undefined, '이름을 틀리게 적은 것은 사용자에게 다시 물을 일이 아니다');
+  }
+
   const list = await cli(['council', 'list', ...at, '--json']);
-  assert.deepEqual(list.json.councils, [], '참석자가 모자라 열리지 못한 회의의 빈 세션은 지운다');
-  const human = await cli(['council', 'list', ...at]);
-  assert.match(human.stdout, /아직 회의가 없습니다/);
+  assert.deepEqual(list.json.councils, [], '모델을 정하지 않았거나 참석자가 모자라 열리지 못한 회의의 빈 세션은 남기지 않는다');
+  const emptyList = await cli(['council', 'list', ...at]);
+  assert.match(emptyList.stdout, /아직 회의가 없습니다/);
+});
+
+test('명령줄: 모델 조합 · 추론 강도의 선택지를 내고, 고른 대로 회의를 시작한다', async () => {
+  const project = await makeProject();
+  const at = ['--project', project];
+
+  const [options, ascii, human, preview, half] = await Promise.all([
+    cli(['council', 'lineup', '--json']),
+    cli(['council', 'lineup', '--json', '--ascii']),
+    cli(['council', 'lineup']),
+    cli(['council', 'lineup', '--participants', 'agy,codex', '--moderator', 'codex', '--lineup', 'light', '--effort', 'xhigh', '--json']),
+    cli(['council', 'lineup', '--lineup', 'light', '--json']),
+  ]);
+
+  assert.equal(options.code, 0, options.stderr);
+  assert.deepEqual([options.json.ok, options.json.mustAsk], [true, true]);
+  assert.deepEqual(Object.keys(options.json.ask), ['lineup', 'effort'], '사용자에게 물을 두 가지');
+  assert.deepEqual(options.json.presets.map((preset: any) => preset.id), ['config', 'light', 'deep', 'custom']);
+  assert.deepEqual(options.json.efforts.map((effort: any) => effort.id), ['low', 'medium', 'high', 'xhigh', 'max', 'config']);
+  assert.deepEqual(options.json.seats.map((seat: any) => seat.seat), ['claude', 'agy', 'codex', 'moderator']);
+  assert.equal(options.json.presets[1].text, 'Claude Code haiku · AGY gemini-helium · Codex gpt-6-luna · 사회자(Claude Code) haiku');
+  assert.equal(options.json.configPath, path.join(DATA, 'config.json'), '조합에 들어갈 모델을 바꿀 설정 파일의 위치');
+  assert.equal(options.json.resolved, undefined);
+  assert.match(options.stdout, /가볍게/, '사용자에게 옮겨 물을 내용이라 한글 그대로 낸다');
+  assert.match(ascii.stdout, /^[\x00-\x7e]*$/);
+  assert.deepEqual(ascii.json, options.json);
+  assert.match(human.stdout, /① 모델 조합 \(--lineup\)[\s\S]*light +가볍게[\s\S]*② 추론 강도 \(--effort\)/);
+
+  // 미리 보기: 시작하지 않고, 고른 것이 자리마다 무엇이 되는지와 맞추지 못한 것을 알려 준다.
+  assert.equal(preview.code, 0, preview.stderr);
+  assert.deepEqual(preview.json.seats.map((seat: any) => seat.name), ['AGY', 'Codex', '사회자(Codex)']);
+  assert.equal(
+    preview.json.resolved.text,
+    '모델 조합 가볍게 · 추론 강도 매우 높음 — AGY gemini-helium-xhigh / Codex gpt-6-luna · high / 사회자(Codex) gpt-6-luna · high'
+  );
+  assert.equal(preview.json.resolved.notes.length, 2, '참석자 Codex와 사회자 Codex 두 자리 모두 xhigh를 받지 않는다');
+  assert.match(preview.json.resolved.notes[0], /Codex: gpt-6-luna 모델은 xhigh 강도를 받지 않아 가장 가까운 high 강도를 씁니다/);
+  assert.equal(half.code, 2);
+  assert.match(half.json.error, /미리 보려면 --lineup 과 --effort 를 함께/);
+
+  const started = await cli([
+    'council', 'start', ...at, '--kind', 'review', '--agenda', DEMO_AGENDA, '--file', 'docs/save-plan.md',
+    '--lineup', 'deep', '--effort', 'low', '--seat', 'claude=default', '--seat', 'moderator=haiku@max', '--seat', 'codex=@high', '--json',
+  ]);
+  assert.equal(started.code, 0, started.stderr);
+  assert.deepEqual([started.json.lineup.preset, started.json.lineup.presetLabel, started.json.lineup.effort, started.json.lineup.effortLabel], ['deep', '깊게', 'low', '낮음']);
+  assert.deepEqual(started.json.lineup.seats, [
+    { name: 'Claude Code', text: '기본 모델 · low' },
+    { name: 'AGY', text: 'gemini-4-neon-low' },
+    { name: 'Codex', text: 'gpt-6.2-sol · high' },
+    { name: '사회자(Claude Code)', text: 'haiku · max' },
+  ]);
+  assert.deepEqual(started.json.lineup.notes, []);
+  assert.match(started.stderr, /모델 조합 깊게 · 추론 강도 낮음 — Claude Code 기본 모델 · low \/ AGY gemini-4-neon-low/, '진행 기록의 첫 줄에 남는다');
+
+  const target = [...at, '--session', started.json.sessionId];
+  const [show, briefPart, status] = await Promise.all([
+    cli(['council', 'show', ...target, '--json']),
+    cli(['council', 'show', ...target, '--part', 'brief', '--json']),
+    cli(['council', 'status', ...target]),
+  ]);
+  assert.deepEqual(
+    show.json.council.participants.map((p: any) => [p.agentId, p.modelOverride, p.effortOverride]),
+    [['claude', '', 'low'], ['agy', 'gemini-4-neon-low', 'low'], ['codex', 'gpt-6.2-sol', 'high']]
+  );
+  assert.deepEqual(show.json.council.moderator, { agentId: 'claude', modelOverride: 'haiku', effortOverride: 'max' });
+  assert.equal(briefPart.json.lineup.text, started.json.lineup.text, '목적서를 보여 줄 때 어떤 모델로 도는지 함께 전할 수 있다');
+  assert.match(status.stdout, /모델: 모델 조합 깊게 · 추론 강도 낮음/);
 });
 
 test('명령줄: 백그라운드 실행은 바로 돌아오고, 다른 프로세스에서 기다릴 수 있다', async () => {
@@ -297,7 +402,7 @@ test('명령줄: 백그라운드 실행은 바로 돌아오고, 다른 프로세
   const at = ['--project', project];
   // 호출 하나를 1.5초로 늘려, 시작 명령이 돌아온 뒤에도 회의가 한동안 진행 중이게 한다.
   const started = await cli(
-    ['council', 'start', ...at, '--kind', 'review', '--agenda', DEMO_AGENDA, '--file', 'docs/save-plan.md', '--auto-approve', '--detach', '--json'],
+    ['council', 'start', ...at, ...LINEUP, '--kind', 'review', '--agenda', DEMO_AGENDA, '--file', 'docs/save-plan.md', '--auto-approve', '--detach', '--json'],
     { AICOUNCIL_FAKE_DELAY_MS: '1500' }
   );
   assert.equal(started.code, 0, started.stderr);
@@ -338,7 +443,7 @@ test('명령줄: 백그라운드로 다시 쓰기 · 승인을 시킨 직후에 
   const state = (result: CliResult) => [result.json.phase, result.json.running, result.json.waitingFor];
 
   const started = await cli(
-    ['council', 'start', ...at, '--kind', 'review', '--agenda', DEMO_AGENDA, '--file', 'docs/save-plan.md', '--detach', '--json'],
+    ['council', 'start', ...at, ...LINEUP, '--kind', 'review', '--agenda', DEMO_AGENDA, '--file', 'docs/save-plan.md', '--detach', '--json'],
     slow
   );
   assert.equal(started.code, 0, started.stderr);
@@ -375,7 +480,7 @@ test('명령줄: 기다리다 시간이 다 되면 코드 3으로 돌아오고, 
   const project = await makeProject();
   const at = ['--project', project];
   const started = await cli(
-    ['council', 'start', ...at, '--kind', 'review', '--agenda', DEMO_AGENDA, '--file', 'docs/save-plan.md', '--detach', '--json'],
+    ['council', 'start', ...at, ...LINEUP, '--kind', 'review', '--agenda', DEMO_AGENDA, '--file', 'docs/save-plan.md', '--detach', '--json'],
     { AICOUNCIL_FAKE_DELAY_MS: '60000' }
   );
   assert.equal(started.code, 0, started.stderr);
@@ -407,7 +512,7 @@ test('명령줄: --hold 는 결과를 먼저 내고, 회의가 멈출 때까지 
   const state = (json: any) => [json.phase, json.running, json.waitingFor];
 
   const start = cliHeld(
-    ['council', 'start', ...at, '--kind', 'review', '--agenda', DEMO_AGENDA, '--file', 'docs/save-plan.md', '--hold', '--json'],
+    ['council', 'start', ...at, ...LINEUP, '--kind', 'review', '--agenda', DEMO_AGENDA, '--file', 'docs/save-plan.md', '--hold', '--json'],
     slow
   );
   const started = await start.first;
@@ -436,7 +541,7 @@ test('명령줄: 회의를 돌리던 프로그램이 사라지면 runnerLost 로
   const project = await makeProject();
   const at = ['--project', project];
   const stuck = { AICOUNCIL_FAKE_DELAY_MS: '60000' };
-  const startArgs = ['council', 'start', ...at, '--kind', 'review', '--agenda', DEMO_AGENDA, '--file', 'docs/save-plan.md', '--json'];
+  const startArgs = ['council', 'start', ...at, ...LINEUP, '--kind', 'review', '--agenda', DEMO_AGENDA, '--file', 'docs/save-plan.md', '--json'];
 
   // 1. 목적서를 쓰는 도중에 사라짐 — 이어서 할 목적서가 없으므로 시작 명령을 다시 쳐야 한다.
   const early = cliHeld([...startArgs, '--hold'], stuck);

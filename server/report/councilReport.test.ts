@@ -129,6 +129,49 @@ test('목적서만 있으면 초기 플랜과 확인 요청만 보인다', () =>
   assert.doesNotMatch(html, /중간 요약/);
 });
 
+test('회의를 시작할 때 고른 모델 조합과 추론 강도를 문서 머리와 참석자 표에 적는다', () => {
+  const picked = council({
+    brief: brief(),
+    moderator: { agentId: 'claude', modelOverride: 'opus', effortOverride: 'max' },
+    participants: [
+      { id: 'p1', agentId: 'claude', label: '참석자 하나', lens: '빠진 것', status: 'done', modelOverride: '', effortOverride: 'low' },
+      { id: 'p2', agentId: 'agy', label: '참석자 둘', lens: '위험', status: 'done', modelOverride: 'gemini-helium-low', effortOverride: 'low' },
+    ],
+    lineup: {
+      preset: 'light',
+      presetLabel: '가볍게',
+      effort: 'low',
+      effortLabel: '낮음',
+      agents: { claude: { model: '', effort: 'low' }, agy: { model: 'gemini-helium-low', effort: 'low' } },
+      moderator: { model: 'opus', effort: 'max' },
+      notes: ['Codex: <b>gpt-6-luna</b> 모델은 xhigh 강도를 받지 않아 가장 가까운 high 강도를 씁니다.'],
+    },
+  });
+  const line = '모델 조합 가볍게 · 추론 강도 낮음 — Claude Code 기본 모델 · low / AGY gemini-helium-low / 사회자(Claude Code) opus · max';
+
+  for (const variant of ['standalone', 'embed'] as const) {
+    const html = render(picked, { variant });
+    assert.ok(html.indexOf(line) > 0 && html.indexOf(line) < html.indexOf('<main>'), `${variant}: 문서를 열자마자 보이는 자리에 있다`);
+    assert.match(html, /모델 조합 <b>가볍게<\/b> · 추론 강도 <b>낮음<\/b>/);
+    // 빈 값은 "그 도구의 기본 모델"을 고른 것이므로 빈칸으로 두지 않는다.
+    assert.match(html, /<td>Claude Code · 기본 모델 · low<\/td>/);
+    assert.match(html, /<td>AGY · gemini-helium-low<\/td>/, '강도가 이름에 든 모델은 강도를 두 번 적지 않는다');
+    assert.match(html, /<td>Claude Code · opus · max<\/td><td>회의 진행과 정리<\/td>/);
+    assert.match(html, /<h3>고른 대로 맞추지 못한 것<\/h3><ul><li>Codex: &lt;b&gt;gpt-6-luna&lt;\/b&gt; 모델은 xhigh 강도를 받지 않아/);
+  }
+
+  const markdown = renderCouncilMarkdown(input(picked));
+  assert.ok(markdown.includes(`- 모델: ${line}`));
+  assert.match(markdown, /^- 알림: Codex: &lt;b>gpt-6-luna&lt;\/b> 모델은 xhigh 강도를 받지 않아/m);
+
+  // 이 기록이 생기기 전의 회의는 전처럼 따로 정한 값만 적고, 없는 내용을 지어내지 않는다.
+  const old = render(council({ brief: brief(), moderator: { agentId: 'claude', modelOverride: 'opus' } }));
+  assert.doesNotMatch(old, /모델 조합|기본 모델|고른 대로 맞추지 못한 것/);
+  assert.match(old, /<td>Claude Code · opus<\/td><td>회의 진행과 정리<\/td>/);
+  assert.match(old, /<td>Codex<\/td>/);
+  assert.doesNotMatch(renderCouncilMarkdown(input(council({ brief: brief() }))), /^- 모델:/m);
+});
+
 test('AI가 쓴 글의 태그와 속성 탈출이 그대로 나오지 않는다', () => {
   const evil = `<script>alert(1)</script>"onmouseover='x' </style><img src=x>`;
   const state = complete({
