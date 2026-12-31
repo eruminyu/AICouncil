@@ -8,6 +8,21 @@
 
 ---
 
+## 어떤 방식으로 쓸까요?
+
+쓰는 길이 셋이고, 미리 필요한 것과 할 수 있는 일이 다릅니다. 하나를 골라 그 절만 따라 하면 됩니다.
+
+| 하고 싶은 것 | 고를 방식 | 미리 필요한 것 | 따라 할 곳 |
+|---|---|---|---|
+| 쓰고 있는 코딩 에이전트의 대화에서 말로 회의 열기 | **스킬만 설치** — 몇 초 | Git · Node.js 20 이상 · AI CLI 2개 이상 | [AI 에이전트에게 설치 맡기기](#ai-에이전트에게-설치-맡기기) |
+| 화면 앱의 세 모드 · Orca 사이드바 패널 · 명령줄 도구까지 전부 | **전체 설치** — 몇 분, 약 180MB (스킬도 함께 설치됩니다) | Git · Node.js 20 이상 · AI CLI 1개 이상(회의는 2개 이상) | [전체 설치](#화면-앱--orca-사이드바-패널까지-쓰려면-전체-설치) |
+| 아무것도 설치하지 않고 Windows에서 화면 앱만 실행 | **단독 앱(`.exe`)** — 내려받아 더블클릭 | AI CLI 1개 이상 (Node.js · Git 불필요) | [빠른 시작](#빠른-시작-처음-사용하시는-분) |
+
+- AI CLI는 `claude` · `agy` · `codex` 를 말합니다. **회의는 서로 다른 AI가 확인해 주는 방식이라 2개 이상이 있어야 열리고**, 릴레이는 1개로도 시작할 수 있습니다.
+- 지금 올라와 있는 단독 앱(v1.0.1)은 회의 모드가 들어가기 전에 만든 판이라, 회의 대신 예전의 `기획 · 토론` 탭이 들어 있습니다. 회의 모드는 스킬만 설치나 전체 설치로 쓸 수 있습니다.
+
+---
+
 ## AI 에이전트에게 설치 맡기기
 
 쓰고 있는 코딩 에이전트(Claude Code · Codex · Antigravity 등)의 대화창에 이 저장소 주소를 붙여 넣고 설치해 달라고 하면 됩니다.
@@ -16,24 +31,30 @@
 https://github.com/eruminyu/AICouncil 받아서 AI 회의 스킬을 쓸 수 있게 설치해 줘
 ```
 
+주소만 붙여 넣으면 에이전트에 따라 저장소를 요약만 하거나, 설치할지 · 어떤 방식으로 설치할지 되묻기도 합니다. 그때는 "스킬만 설치해 줘"(화면 앱 · Orca 패널까지 쓸 것이면 "전체 설치해 줘")라고 답하면 됩니다.
+
 스킬은 폴더 하나가 전부입니다. [`skills/ai-council/`](skills/ai-council) 안에 진행 순서를 적은 글(`SKILL.md`)과 회의 도구(`scripts/aicouncil.mjs`, 파일 하나)가 함께 들어 있어서, 이 폴더가 에이전트의 스킬 폴더에 놓이기만 하면 됩니다. **의존성 설치도 빌드도 없이 몇 초면 끝나고**, 그 뒤로는 **새 대화에서 "회의 열어 줘"** 라고 말하면 됩니다.
 
-직접 하려면 두 줄입니다. 이 컴퓨터에 있는 에이전트(Claude Code · Codex · Antigravity)가 읽는 곳마다 한꺼번에 놓아 주고, 끝나면 받은 `AICouncil` 폴더는 지워도 됩니다.
+직접 하려면 두 줄입니다. 터미널을 열고(Windows는 시작 메뉴에서 `PowerShell` 이나 `터미널` 을 찾아 엽니다. macOS는 `터미널` 앱) 두 줄을 같은 자리에서 차례로 실행합니다.
 
 ```powershell
 git clone --depth 1 https://github.com/eruminyu/AICouncil.git
 node AICouncil/scripts/setup.mjs --skill-only
 ```
 
-- 주소만 붙여 넣으면 에이전트에 따라 저장소를 요약만 하거나 설치할지 되묻기도 합니다. 그때는 "설치해 줘"라고 답하면 됩니다.
-- 필요한 것: Git, [Node.js](https://nodejs.org/) 20 이상, 그리고 설치 · 로그인해 둔 AI CLI **2개 이상**(`claude` · `agy` · `codex` 중)
-- 다른 길로 받아도 됩니다. 셋 다 스킬 폴더만 가져가는 길입니다.
-  - 스킬 설치 도구: `npx skills add eruminyu/AICouncil -g` (`-g` 를 빼면 지금 폴더의 프로젝트에만 놓입니다)
-  - Codex에 들어 있는 skill-installer: Codex 대화에서 `https://github.com/eruminyu/AICouncil/tree/main/skills/ai-council` 를 건네며 스킬로 설치해 달라고 합니다(`~/.codex/skills/` 에 놓입니다)
-  - 손으로: `skills/ai-council` 폴더를 에이전트의 스킬 폴더에 폴더째 복사합니다(Claude Code `~/.claude/skills/` · Codex `~/.agents/skills/` · Antigravity `~/.gemini/config/skills/`)
-  - 아래의 **전체 설치**를 해 둔 컴퓨터에서는 이 길들을 쓰지 마세요. 스킬 설치 도구는 같은 이름의 스킬을 덮어쓰고, 그러면 스킬이 화면 앱과 다른 설정(`~/.aicouncil/config.json`)을 읽게 됩니다. 그렇게 됐다면 받아 둔 폴더에서 `npm run setup` 을 다시 실행하면 돌아옵니다.
+- 필요한 것: Git, [Node.js](https://nodejs.org/) 20 이상, 그리고 설치 · 로그인해 둔 AI CLI **2개 이상**(`claude` · `agy` · `codex` 중). 터미널에서 `git --version` · `node --version` 과 `claude --version` · `agy --version` · `codex --version` 을 실행해 버전이 나오는지로 확인합니다(Node.js는 `v20` 이상, AI CLI는 셋 중 둘 이상).
+- 첫 줄은 **터미널이 지금 있는 폴더 아래에** `AICouncil` 폴더를 만들어 저장소를 받고, 둘째 줄은 이 컴퓨터에 있는 에이전트(Claude Code · Codex · Antigravity)가 읽는 곳마다 스킬을 한꺼번에 놓아 줍니다. 스킬은 받은 폴더 없이도 동작하므로, 끝나면 `AICouncil` 폴더는 지워도 됩니다. 방금 연 터미널은 보통 홈 폴더에 있으니 그대로 실행하면 되고, 작업 중인 프로젝트 폴더 안에서는 실행하지 않는 편이 좋습니다(받은 폴더가 그 프로젝트 안에 남습니다).
+- 끝나면 `── 설치 요약 ──` 이 나옵니다. `AI 도구` 줄에 도구마다 ✓ · ✗ 가 붙고, "회의를 열 수 있습니다"가 나오면 준비된 것입니다. 그렇지 않을 때는 이렇게 합니다.
+  - "스킬은 놓였지만 아직 회의를 열 수 없습니다": 쓸 수 있는 AI CLI가 2개 미만입니다. ✗ 가 붙은 도구를 설치 · 로그인한 뒤, 요약의 `회의 도구` 줄에 적힌 명령 끝에 `doctor` 를 붙여 다시 확인합니다. 방금 설치한 도구는 터미널을 새로 열어야 잡힙니다.
+  - "같은 이름의 스킬이 이미 있고 AICouncil이 놓은 것이 아닙니다": 다른 곳에서 온 같은 이름(`ai-council`)의 스킬이 있는 것입니다. 함께 나온 폴더의 내용을 확인하고, 덮어써도 되면 둘째 줄 끝에 `--force` 를 붙여 다시 실행합니다.
+  - 로그인했는지는 이 점검이 알지 못합니다. 회의에서 어느 참석자가 실패하면, 그 도구를 터미널에서 직접 실행해 로그인되어 있는지 확인합니다.
+- 다른 길로 받아도 됩니다. 셋 다 스킬 폴더만 가져가는 길이고, `ai-council` 폴더가 이미 있을 때 하는 일이 서로 다릅니다.
+  - 스킬 설치 도구: `npx skills add eruminyu/AICouncil -g` (`-g` 를 빼면 지금 폴더의 프로젝트에만 놓입니다). `--yes` 를 붙이면 이미 있는 같은 이름의 스킬을 묻지 않고 덮어씁니다.
+  - Codex에 들어 있는 skill-installer: Codex 대화에서 `https://github.com/eruminyu/AICouncil/tree/main/skills/ai-council` 를 건네며 스킬로 설치해 달라고 합니다(`~/.codex/skills/` 에 놓입니다). `~/.codex/skills/ai-council` 이 이미 있으면 덮어쓰지 않고 멈추므로, 새 판으로 바꾸려면 그 폴더를 지운 뒤 다시 합니다.
+  - 손으로: `skills/ai-council` 폴더를 에이전트의 스킬 폴더에 폴더째 복사합니다(Claude Code `~/.claude/skills/` · Codex `~/.agents/skills/` · Antigravity `~/.gemini/config/skills/`). 이미 있으면 그 폴더를 지우고 복사합니다.
+  - 아래의 **전체 설치**를 해 둔 컴퓨터에서는 세 길 모두 쓰지 마세요. 스킬 폴더만 가져온 사본은 화면 앱과 다른 설정(`~/.aicouncil/config.json`)을 읽습니다. 그 사본이 설치된 스킬을 덮어쓰거나(스킬 설치 도구 · 손 복사) 옆에 하나 더 놓이면(Codex의 skill-installer), 에이전트가 그 사본으로 회의를 열 수 있습니다. 그렇게 됐다면 받아 둔 폴더에서 `npm run setup` 을 다시 실행하면 한 벌로 돌아옵니다.
 - 회의 설정(참석자 · 모델 · 사회자)은 처음 쓸 때 홈 폴더의 `.aicouncil/config.json` 에 만들어집니다. 화면이 없는 방식이라, 바꾸려면 이 파일을 고칩니다.
-- 새 판으로 올릴 때는 같은 두 줄을 다시 실행하고, 지울 때는 `node AICouncil/scripts/setup.mjs --uninstall`(스킬과 연결만 지웁니다).
+- 새 판으로 올릴 때는 같은 두 줄을 다시 실행합니다. 전에 받은 `AICouncil` 폴더가 같은 자리에 남아 있으면 첫 줄이 `already exists` 오류로 멈추니, 그 폴더를 먼저 지웁니다. 지울 때는 `node AICouncil/scripts/setup.mjs --uninstall`(스킬과 연결만 지웁니다. 받은 폴더를 이미 지웠다면 첫 줄로 다시 받은 뒤 실행합니다).
 - **에이전트라면** [AGENTS.md](AGENTS.md)를 읽어 주세요. 설치 방식을 고르는 법 · 결과를 전하는 법 · 하지 말아야 할 것이 적혀 있습니다.
 
 | 에이전트 | 스킬이 보이는 방식 | 회의를 부르는 말 |
@@ -52,7 +73,10 @@ cd AICouncil
 npm run setup
 ```
 
+- 필요한 것: Git, Node.js 20 이상(`npm` 은 Node.js에 함께 들어 있습니다), 설치 · 로그인해 둔 AI CLI. `git --version` · `node --version` 으로 확인합니다. 회의(대화 · Orca 패널 · 명령줄 어느 쪽이든)에는 AI CLI가 2개 이상 있어야 하고, 화면 앱의 릴레이만 쓸 때는 1개로도 됩니다.
+- 첫 줄은 터미널이 지금 있는 폴더 아래에 `AICouncil` 폴더를 만듭니다. 이 폴더를 계속 쓰게 되므로, 오래 둘 자리(예: 홈 폴더)에서 실행합니다.
 - 이 방식에서는 스킬이 이 폴더에서 빌드한 회의 도구를 부르고, 화면 앱과 같은 설정(`data/config.json`)을 씁니다. 그래서 받은 폴더를 지우거나 옮기면 안 됩니다. 옮겼다면 그 폴더에서 `npm run setup` 을 다시 실행하면 됩니다.
+- 화면 앱은 설치가 끝난 뒤 이 폴더에서 `npm start` 로 서버를 띄우고 브라우저에서 `http://127.0.0.1:3847` 을 엽니다(Windows에서는 `start-council-app.bat` 을 더블클릭하면 서버와 앱 창을 함께 띄워 줍니다). 개발 모드와 Electron 창은 아래 [개발자용](#개발자용-소스-실행-및-직접-빌드)에 있고, 거기 적힌 `npm install` 은 다시 하지 않아도 됩니다.
 - 새 판으로 올릴 때는 `git pull` 후 `npm run setup`, 지울 때는 `npm run setup -- --uninstall`(스킬과 연결만 지웁니다).
 
 ---
@@ -79,18 +103,20 @@ npm run setup
 
 ## 빠른 시작 (처음 사용하시는 분)
 
-### 1단계. AI CLI 준비 (최소 1개, 교차 협업은 2개 이상 권장)
+### 1단계. AI CLI 준비 (최소 1개, 회의는 2개 이상)
 AICouncil은 PC에 설치된 로컬 AI CLI를 실행합니다. 사용하실 CLI가 설치·로그인되어 있으면 됩니다.
 - **Claude Code CLI** (`claude`) — 설치 후 로그인
 - **AGY CLI** (`agy`) — Antigravity CLI 설치 후 로그인
 - **Codex CLI** (`codex`, 선택) — 설치 후 `codex login` *(미설치 시 설정에서 OFF 가능)*
 
-> 터미널에서 `claude --version`, `agy --version`, `codex --version` 중 하나 이상이 정상 출력되면 준비 완료입니다.
+> 터미널(Windows는 시작 메뉴에서 `PowerShell` 이나 `터미널` 을 찾아 엽니다. macOS는 `터미널` 앱)에서 `claude --version`, `agy --version`, `codex --version` 중 하나 이상이 버전을 출력하면 준비 완료입니다. 릴레이는 1개로도 시작할 수 있고, **회의는 2개 이상**이 있어야 열립니다.
 
 ### 2단계. 단독 앱 다운로드 & 실행 (Windows — Node.js 불필요)
+> **지금 올라와 있는 v1.0.1 은 회의 모드가 들어가기 전에 만든 판입니다.** 회의 대신 예전의 `기획 · 토론` 탭이 들어 있어서, 이 문서의 회의 설명과 화면이 다릅니다. 회의 모드를 쓰려면 위의 [스킬만 설치](#ai-에이전트에게-설치-맡기기)나 [전체 설치](#화면-앱--orca-사이드바-패널까지-쓰려면-전체-설치)를 쓰세요.
+
 1. **[GitHub Releases 최신 버전](https://github.com/eruminyu/AICouncil/releases/latest)** 에서 **`AICouncil-1.0.1-Portable-x64.exe`** 를 다운로드합니다.
 2. 다운로드한 `.exe` 파일을 원하는 폴더에 두고 **더블클릭**해 실행합니다. *(별도 설치 과정 없이 바로 앱 창이 열립니다.)*
-   - *Windows SmartScreen 안내*: 개인 오픈소스 앱(코드 서명 미적용)이므로 최초 1회 *"Windows의 PC 보호"* 팝업이 뜰 수 있습니다. **`추가 정보` → `실행`**을 누르시면 정상 실행됩니다.
+   - *Windows SmartScreen 안내*: 개인 오픈소스 앱(코드 서명 미적용)이므로 최초 1회 *"Windows의 PC 보호"* 팝업이 뜰 수 있습니다. **`추가 정보` → `실행`**을 누르시면 정상 실행됩니다. `실행` 버튼은 `추가 정보`를 눌러야 나타납니다. 눌러도 나타나지 않으면 회사 · 학교에서 관리하는 PC의 보안 정책이 경고를 건너뛰지 못하게 막아 둔 것이니, PC 관리자에게 문의하거나 아래 개발자용 방법으로 소스에서 실행하세요.
    - 앱 실행 중 시스템 트레이(우측 하단 아이콘)에서 **트레이로 숨기기(원격 서버 유지)** / **브라우저로 열기** / **설정 폴더 열기**를 사용할 수 있습니다.
 
 > **Linux / macOS 사용자** 또는 **소스로 직접 실행**하려면 아래 [개발자용 실행 방법](#개발자용-소스-실행-및-직접-빌드)을 참고하세요.
@@ -219,7 +245,7 @@ Orca를 쓰신다면 대화에서 말로 회의를 열거나(위에서 설치한
 
 ## 개발자용: 소스 실행 및 직접 빌드
 
-> 요구 사항: [Node.js](https://nodejs.org/) v20 이상
+> 요구 사항: Git, [Node.js](https://nodejs.org/) v20 이상 (`git --version` · `node --version` 으로 확인)
 
 ```powershell
 git clone https://github.com/eruminyu/AICouncil.git
@@ -227,10 +253,16 @@ cd AICouncil
 npm install
 ```
 
+위의 [전체 설치](#화면-앱--orca-사이드바-패널까지-쓰려면-전체-설치)(`npm run setup`)를 이미 했다면 이 세 줄은 건너뜁니다. `npm run setup` 은 의존성 설치 · 빌드 · 스킬 설치 · 점검을 한 번에 하고, `npm install` 은 의존성만 받습니다(빌드와 스킬 설치는 하지 않습니다).
+
 ### 웹 서버 / 개발 모드 실행
 ```powershell
-npm run dev                  # 개발 모드 (서버 + Vite 핫 리로드: http://localhost:5173)
-npm run build && npm start   # 프로덕션 웹 서버 (http://127.0.0.1:3847 + Tailscale 자동 바인딩)
+# 개발 모드 (서버 + Vite 핫 리로드: http://localhost:5173)
+npm run dev
+
+# 프로덕션 웹 서버 (http://127.0.0.1:3847 + Tailscale 자동 바인딩) — 두 줄을 차례로 실행
+npm run build
+npm start
 ```
 - **Windows 원클릭 스크립트**: `start-council-app.bat` (Edge 앱 창) / `start-council.bat` / `start-council-remote.bat`
 - **Linux / macOS 스크립트**: `./start-council.sh` (`--local-only`로 로컬 전용, `--remote`로 전체 인터페이스 바인딩)
@@ -248,7 +280,7 @@ npm run dist:win:setup       # Windows 설치형 인스톨러 생성 (release/AI
 ## 자주 묻는 질문 (FAQ)
 
 - **Q. 설정에서 CLI가 `미감지`로 표시돼요.**  
-  하단 `PowerShell / CMD` 콘솔에서 `where claude`, `where agy`, `where codex`로 PATH 등록 여부를 확인한 뒤, 우측 상단 **설정 → CLI · 모델 새로고침**을 눌러주세요.
+  하단 `PowerShell / CMD` 콘솔에서 `where.exe claude`, `where.exe agy`, `where.exe codex`(macOS · Linux의 `쉘 콘솔`에서는 `which claude` 처럼)를 실행해 경로가 나오는지로 PATH 등록 여부를 확인한 뒤, 우측 상단 **설정 → CLI · 모델 새로고침**을 눌러주세요. PowerShell에서 `.exe` 를 빼고 `where claude` 라고 하면 다른 명령으로 읽혀, 등록되어 있어도 아무것도 나오지 않습니다.
 - **Q. 이미 웹 서버(3847 포트)가 켜져 있는데 단독 앱을 또 켜면 충돌하나요?**  
   단독 앱은 `3847` 포트가 이미 사용 중이면 자동으로 빈 로컬 포트로 우회 실행되어 충돌하지 않습니다.
 - **Q. CLI 옵션 오류가 나요.**  
