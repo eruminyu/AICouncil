@@ -171,6 +171,9 @@ export async function isRunningElsewhere(projectPath: string, sessionId: string)
 
 export class CouncilBusyError extends Error {}
 
+/** 요청 내용이 잘못됐을 때(안건 없음, 참석자 부족, 모델 조합을 정하지 않음 등). HTTP에서는 400으로 돌려준다. */
+export class CouncilInputError extends Error {}
+
 /**
  * 실행 잠금을 잡고, 잡고 있는 동안 주기적으로 살아 있음을 알리면서 중단 요청 파일을 살핀다.
  * 돌려주는 함수를 부르면 잠금을 푼다.

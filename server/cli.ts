@@ -12,6 +12,7 @@ import type {
   CouncilIssueStatus,
   CouncilKind,
   CouncilLimits,
+  CouncilLineup,
   CouncilPhase,
   CouncilState,
   SessionState,
@@ -46,14 +47,27 @@ import {
   getCouncilSnapshot,
   isLostRun,
   isCouncilRunningElsewhere,
+  planCouncilSeats,
   renderCouncilReportHtml,
   reviseCouncilBrief,
   startCouncil,
   type CouncilRunHandle,
+  type CouncilSeatRequest,
   type CouncilSnapshot,
   type CouncilStartParams,
 } from './engine/council.js';
 import { readCouncilFile } from './engine/councilFiles.js';
+import {
+  LINEUP_REQUIRED_MESSAGE,
+  describeLineupOptions,
+  loadLineupCatalog,
+  resolveLineupChoice,
+  summarizeCouncilLineup,
+  summarizeLineup,
+  type LineupChoice,
+  type LineupSummary,
+  type SeatKey,
+} from './engine/councilLineup.js';
 import { countByStatus, type BriefEdits } from './engine/councilRules.js';
 import { createSession, resolvePinnedFiles } from './engine/sessions.js';
 import { COUNCIL_DIR_NAME, deleteSession, getSessionDir, inspectProject } from './workspace/files.js';
@@ -76,10 +90,23 @@ const EMBED_MAX_BYTES = 500 * 1024;
 
 class UsageError extends Error {}
 
+/** 모델 조합이나 추론 강도 없이 회의를 시작하려 했다. 부른 쪽(에이전트)이 사용자에게 물어야 한다는 표시를 결과에 싣는다. */
+class LineupRequiredError extends UsageError {
+  constructor(
+    message: string,
+    /** 아직 정하지 않은 것 */
+    readonly missing: Array<'lineup' | 'effort'>
+  ) {
+    super(message);
+  }
+}
+
 const HELP = `AICouncil 명령줄 도구 — 사회자가 진행하는 회의를 터미널 · Orca에서 돌립니다.
 
 사용법
-  aicouncil council start --kind review|discuss (--agenda "<안건>" | --agenda-file <파일>) [선택 항목]
+  aicouncil council lineup   [--lineup <조합> --effort <강도>] [--participants <목록>] [--moderator <도구>]
+  aicouncil council start --kind review|discuss (--agenda "<안건>" | --agenda-file <파일>)
+                          --lineup <조합> --effort <강도> [선택 항목]
   aicouncil council continue --session <id> [--note "<메모>" | --note-file <파일>] [--brief-file <json 파일>]
   aicouncil council revise   --session <id> (--note "<목적서 수정 요청>" | --note-file <파일>)
   aicouncil council wait     --session <id> [--until brief|midpoint|done] [--timeout-sec 480]
@@ -96,6 +123,7 @@ const HELP = `AICouncil 명령줄 도구 — 사회자가 진행하는 회의를
   discuss  자유 회의 — 질문에 대한 제안을 모으고 갈리는 지점을 정리합니다.
 
 진행 순서
+  lineup → 고를 수 있는 모델 조합과 추론 강도를 봅니다. 회의마다 사용자가 이 둘을 정해야 시작할 수 있습니다.
   start  → 사회자가 목적서(이번 회의에서 다룰 것 · 다루지 않을 것)를 씁니다.
   (확인) → 목적서를 보고 continue(승인) 또는 revise(다시 쓰기)를 고릅니다. --auto-approve면 건너뜁니다.
   이후   → 각자 검토 → 쟁점 정리(중간 요약) → 짧은 문답 → 결론까지 한 번에 진행합니다.
@@ -112,6 +140,14 @@ show 선택 항목
   --part <이름>              확인 지점 하나에서 사용자에게 전할 내용만 JSON으로 냅니다(참석자는 이름으로 적습니다).
                              brief 목적서 · midpoint 중간 요약과 쟁점 제목 · final 결론
   --ascii                    (--part와 함께) 한글을 \\uXXXX로 적습니다. 터미널에서 한글이 깨질 때 씁니다.
+
+start 필수 항목 — 회의마다 사용자가 고릅니다. 하나라도 없으면 회의를 시작하지 않습니다.
+  --lineup <조합>            모델 조합. config(설정값 그대로) · 설정에 저장한 조합의 이름(light · deep …) · custom(자리마다 직접)
+  --effort <강도>            추론 강도. low | medium | high | xhigh | max | config(설정값 그대로)
+  --seat <자리>=<모델>[@<강도>]
+                             한 자리만 따로 정합니다(여러 번 쓸 수 있음). 자리: claude | agy | codex | moderator
+                             모델에 default 를 적으면 그 도구의 기본 모델입니다. --lineup custom 이면 모든 자리에 필요합니다.
+  고를 수 있는 조합과 모델은 council lineup 으로 봅니다. lineup 에 --lineup · --effort 를 붙이면 시작하지 않고 결과만 미리 봅니다.
 
 start 선택 항목
   --file <경로>              검토할 문서 · 참고 파일. 여러 번 쓸 수 있습니다(프로젝트 폴더 기준).
@@ -195,6 +231,59 @@ function parseAgent(value: string, what: string): AgentId {
   return id;
 }
 
+/** --participants · --moderator 로 고른 자리. 적지 않은 것은 설정과 설치 상태에서 정해진다. */
+function seatRequest(args: Args): CouncilSeatRequest {
+  const participantsRaw = flag(args, 'participants');
+  const moderatorRaw = flag(args, 'moderator');
+  return {
+    participantAgentIds: participantsRaw
+      ? participantsRaw
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean)
+          .map((item) => parseAgent(item, '참석자'))
+      : undefined,
+    moderatorAgentId: moderatorRaw ? parseAgent(moderatorRaw, '사회자') : undefined,
+  };
+}
+
+const SEAT_KEYS: SeatKey[] = ['claude', 'agy', 'codex', 'moderator'];
+
+/** --seat <자리>=<모델>[@<강도>] 를 읽는다. "자리=@강도"처럼 모델을 비우면 그 자리의 강도만 따로 정한다. */
+function seatOverrides(args: Args): NonNullable<LineupChoice['seats']> {
+  const seats: NonNullable<LineupChoice['seats']> = {};
+  for (const raw of flagAll(args, 'seat')) {
+    const eq = raw.indexOf('=');
+    const key = (eq > 0 ? raw.slice(0, eq) : '').trim().toLowerCase() as SeatKey;
+    const value = eq > 0 ? raw.slice(eq + 1).trim() : '';
+    if (!SEAT_KEYS.includes(key) || !value) {
+      throw new UsageError(`--seat 는 "자리=모델" 또는 "자리=모델@강도" 꼴로 적어 주세요(자리: ${SEAT_KEYS.join(', ')}): ${raw}`);
+    }
+    const at = value.lastIndexOf('@');
+    const model = (at >= 0 ? value.slice(0, at) : value).trim();
+    const effort = at >= 0 ? value.slice(at + 1).trim() : '';
+    seats[key] = { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+  }
+  return seats;
+}
+
+/** --lineup · --effort · --seat 로 고른 것. 조합과 강도 가운데 하나라도 없으면 undefined. */
+function lineupChoice(args: Args): LineupChoice | undefined {
+  const preset = flag(args, 'lineup')?.trim();
+  const effort = flag(args, 'effort')?.trim();
+  return preset && effort ? { preset, effort, seats: seatOverrides(args) } : undefined;
+}
+
+/** 조합 · 강도 · 자리의 이름을 잘못 적은 것은 명령을 잘못 부른 것이라, 실패(1)가 아니라 사용법 오류(2)로 알린다. */
+async function resolveChoice(input: Parameters<typeof resolveLineupChoice>[0]): Promise<CouncilLineup> {
+  try {
+    return await resolveLineupChoice(input);
+  } catch (err) {
+    if (err instanceof CouncilInputError) throw new UsageError(err.message);
+    throw err;
+  }
+}
+
 /**
  * --session 값으로 세션 폴더를 찾는다. 앱에서 만든 세션은 이름에 한글 제목이 들어 있어 명령줄로 옮겨 적기
  * 번거롭고 깨지기 쉬우므로, 다른 세션과 겹치지 않는 앞부분(보통 날짜-시각)만 적어도 되게 한다.
@@ -263,6 +352,8 @@ interface StatusPayload {
   userDecisions: number;
   actionItems: number;
   stats: { calls: number; totalTokens: number; costUsd: number; durationMs: number };
+  /** 이 회의에 정해진 모델 조합과 추론 강도. text는 사용자에게 그대로 전할 한 줄이다. 이 칸이 생기기 전의 회의에는 없다. */
+  lineup?: LineupSummary;
   paths: {
     sessionDir: string;
     councilJson: string;
@@ -338,6 +429,7 @@ function buildStatus(
       costUsd: Number(council.stats.costUsd.toFixed(4)),
       durationMs: council.stats.durationMs,
     },
+    ...(council.lineup ? { lineup: summarizeCouncilLineup(council) } : {}),
     paths: {
       sessionDir: paths.dir,
       councilJson: paths.councilJson,
@@ -369,6 +461,8 @@ function printStatus(status: StatusPayload, json: boolean): void {
   printLines([
     `회의: ${status.title} (${status.kindLabel})`,
     `단계: ${status.phaseLabel}${status.running ? ' — 진행 중' : ''}`,
+    status.lineup ? `모델: ${status.lineup.text}` : undefined,
+    ...(status.lineup?.notes ?? []).map((note) => `알림: ${note}`),
     status.message ? `안내: ${status.message}` : undefined,
     status.hint ? `다시 띄우기: ${status.hint}` : undefined,
     status.timedOut ? '기다리는 시간이 다 됐습니다. 회의는 계속 진행 중이니 같은 명령으로 다시 기다리면 됩니다.' : undefined,
@@ -604,7 +698,68 @@ async function readTextFile(file: string, what: string): Promise<string> {
   }
 }
 
+/**
+ * 고를 수 있는 모델 조합과 추론 강도를 보여 준다. 회의를 여는 쪽(에이전트 · 패널)이 사용자에게 물을 때 쓴다.
+ * --lineup · --effort 를 함께 주면 그 선택이 자리마다 어떤 모델 · 강도가 되는지도 보여 준다(회의는 시작하지 않는다).
+ */
+async function cmdLineup(args: Args): Promise<number> {
+  const choice = lineupChoice(args);
+  if (!choice && (flag(args, 'lineup') || flag(args, 'effort') || flagAll(args, 'seat').length > 0)) {
+    throw new UsageError('미리 보려면 --lineup 과 --effort 를 함께 적어 주세요.');
+  }
+  const plan = await planCouncilSeats(seatRequest(args));
+  const config = await loadConfig();
+  const catalog = await loadLineupCatalog(plan);
+  const options = describeLineupOptions({ plan, config, catalog });
+  const resolved = choice ? summarizeLineup(await resolveChoice({ choice, plan, config }), plan) : undefined;
+  const configPath = getConfigPath();
+
+  if (bool(args, 'json')) {
+    // 사용자에게 옮겨 물을 내용이라 한글 그대로 낸다. 받는 쪽에서 깨지면 --ascii로 바꿔 받는다.
+    printJson(
+      {
+        ok: true,
+        mustAsk: true,
+        ask: { lineup: '어떤 모델 조합으로 회의를 진행할까요?', effort: '추론 강도는 어느 정도로 할까요?' },
+        ...options,
+        ...(resolved ? { resolved } : {}),
+        configPath,
+      },
+      !bool(args, 'ascii')
+    );
+    return EXIT_OK;
+  }
+  printLines([
+    '회의를 시작하기 전에 두 가지를 정합니다.',
+    '',
+    '① 모델 조합 (--lineup)',
+    ...options.presets.map((preset) => `  ${preset.id.padEnd(8)} ${preset.label}${preset.text ? ` — ${preset.text}` : ` — ${preset.description}`}`),
+    '',
+    '② 추론 강도 (--effort)',
+    `  ${options.efforts.map((effort) => `${effort.id} ${effort.label}`).join(' · ')}`,
+    resolved ? '' : undefined,
+    resolved ? `이렇게 시작합니다: ${resolved.text}` : undefined,
+    ...(resolved?.notes ?? []).map((note) => `알림: ${note}`),
+    '',
+    `조합에 들어갈 모델은 설정 파일의 council.lineups 에서 바꿉니다: ${configPath}`,
+  ]);
+  return EXIT_OK;
+}
+
 async function cmdStart(args: Args): Promise<number> {
+  // 무엇보다 먼저 본다. 모델과 추론 강도는 회의마다 사용자가 정하는 것이라, 없으면 세션도 만들지 않고 돌려보낸다.
+  const choice = lineupChoice(args);
+  if (!choice) {
+    const missing: Array<'lineup' | 'effort'> = [];
+    if (!flag(args, 'lineup')?.trim()) missing.push('lineup');
+    if (!flag(args, 'effort')?.trim()) missing.push('effort');
+    const options = missing.map((key) => (key === 'lineup' ? '--lineup <조합>' : '--effort <강도>')).join(' ');
+    throw new LineupRequiredError(
+      `${LINEUP_REQUIRED_MESSAGE} 대신 고르지 말고 사용자에게 물은 뒤 ${options} 를 붙여 다시 실행해 주세요. 고를 수 있는 값: council lineup --json`,
+      missing
+    );
+  }
+
   const projectPath = await projectRoot(args);
   const kind = requireFlag(args, 'kind', 'review|discuss') as CouncilKind;
   if (kind !== 'review' && kind !== 'discuss') throw new UsageError('--kind 는 review 또는 discuss 입니다.');
@@ -623,15 +778,10 @@ async function cmdStart(args: Args): Promise<number> {
     process.stderr.write('알림: 검토할 문서를 --file 로 지정하지 않았습니다. 사회자가 안건을 보고 대상을 찾습니다.\n');
   }
 
-  const participantsRaw = flag(args, 'participants');
-  const participantAgentIds = participantsRaw
-    ? participantsRaw
-        .split(',')
-        .map((item) => item.trim())
-        .filter(Boolean)
-        .map((item) => parseAgent(item, '참석자'))
-    : undefined;
-  const moderatorRaw = flag(args, 'moderator');
+  // 세션을 만들기 전에 자리와 모델을 확정한다. 조합 이름이 틀렸거나 참석자가 모자라면 빈 세션을 남기지 않고 바로 알린다.
+  const seats = seatRequest(args);
+  const plan = await planCouncilSeats(seats);
+  const lineup = await resolveChoice({ choice, plan, config: await loadConfig() });
 
   const limits: Partial<CouncilLimits> = {};
   const maxFindings = intFlag(args, 'max-findings');
@@ -639,7 +789,6 @@ async function cmdStart(args: Args): Promise<number> {
   if (maxFindings !== undefined) limits.maxFindingsPerParticipant = maxFindings;
   if (maxDiscuss !== undefined) limits.maxDiscussIssues = maxDiscuss;
 
-  const moderatorAgentId = moderatorRaw ? parseAgent(moderatorRaw, '사회자') : undefined;
   const title = flag(args, 'title')?.trim() || agenda.split(/\r?\n/)[0].slice(0, 40).trim() || '회의';
   const session = await createSession({
     projectPath,
@@ -659,8 +808,8 @@ async function cmdStart(args: Args): Promise<number> {
         sessionId: session.id,
         start: {
           kind,
-          participantAgentIds,
-          moderatorAgentId,
+          ...seats,
+          lineup,
           autoApproveBrief: args.flags.has('auto-approve') ? bool(args, 'auto-approve') : undefined,
           limits: Object.keys(limits).length > 0 ? limits : undefined,
         },
@@ -762,6 +911,8 @@ function showPart(part: ShowPart, status: StatusPayload, council: CouncilState):
       lens: p.lens,
       status: COUNCIL_PARTICIPANT_STATUS_LABEL[p.status] ?? p.status,
     })),
+    // 어떤 모델과 추론 강도로 도는 회의인지. 확인 지점마다 사용자에게 함께 전한다.
+    ...(status.lineup ? { lineup: status.lineup } : {}),
   };
   const notYet = { ...base, ready: false, message: `아직 이 단계에 이르지 않았습니다(지금: ${status.phaseLabel}).` };
 
@@ -1070,6 +1221,8 @@ async function main(argv: string[]): Promise<number> {
   if (group !== 'council') throw new UsageError(`알 수 없는 명령입니다: ${group}`);
 
   switch (command) {
+    case 'lineup':
+      return cmdLineup(args);
     case 'start':
       return cmdStart(args);
     case 'continue':
@@ -1115,7 +1268,15 @@ main(process.argv.slice(2))
     const usage = err instanceof UsageError;
     const code = usage ? EXIT_USAGE : EXIT_FAIL;
     if (wantsJson) {
-      printJson({ ok: false, error: message, busy: err instanceof CouncilBusyError || undefined, usage: usage || undefined });
+      printJson({
+        ok: false,
+        error: message,
+        busy: err instanceof CouncilBusyError || undefined,
+        usage: usage || undefined,
+        // 모델 조합 · 추론 강도를 사용자에게 물어야 한다는 표시와, 아직 정하지 않은 것.
+        needsLineup: err instanceof LineupRequiredError || undefined,
+        missing: err instanceof LineupRequiredError ? err.missing : undefined,
+      });
     } else {
       process.stderr.write(`오류: ${message}\n`);
       if (usage) process.stderr.write('사용법은 aicouncil help 로 볼 수 있습니다.\n');

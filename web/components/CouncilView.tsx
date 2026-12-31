@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -18,6 +18,7 @@ import {
   COUNCIL_FIELD_LABEL,
   COUNCIL_KIND_HINT,
   COUNCIL_KIND_LABEL,
+  COUNCIL_LINEUP_CUSTOM,
   COUNCIL_PARTICIPANT_STATUS_LABEL,
   COUNCIL_PARTICIPANT_STATUS_TONE,
   COUNCIL_PHASE_LABEL,
@@ -33,6 +34,7 @@ import {
   councilStepIndex,
   COUNCIL_REPLY_HINT,
   councilReplyParts,
+  councilSeatText,
   councilSupportParts,
   isCouncilActivePhase,
 } from '../../shared/councilLabels';
@@ -49,7 +51,13 @@ import type {
   DebateTurn,
   SessionState,
 } from '../../shared/types';
-import { api, type CouncilBriefEdits } from '../api';
+import {
+  api,
+  type CouncilBriefEdits,
+  type CouncilLineupChoice,
+  type CouncilLineupOptions,
+  type CouncilLineupSummary,
+} from '../api';
 import { MarkdownView } from './MarkdownView';
 
 const POLL_INTERVAL_MS = 4000;
@@ -123,7 +131,75 @@ interface StartOptions {
   agenda: string;
   participantAgentIds: AgentId[];
   moderatorAgentId: AgentId;
+  lineup: CouncilLineupChoice;
   autoApproveBrief: boolean;
+}
+
+/** 서버에서 받은 답. requestKey로 지금 화면의 선택에 대한 답인지 가린다(늦게 온 답을 쓰지 않기 위해서다). */
+interface LineupAnswer {
+  seatsKey: string;
+  requestKey: string;
+  options?: CouncilLineupOptions;
+  resolved?: CouncilLineupSummary;
+  error?: string;
+}
+
+type SeatOption = CouncilLineupOptions['seats'][number];
+
+// 사회자 자리는 누가 사회를 보느냐에 따라 고를 수 있는 모델이 달라진다. 도구가 바뀌면 고른 것도 버려지도록 도구까지 넣어 가린다.
+const seatModelKey = (seat: SeatOption) => `${seat.seat}:${seat.agentId}`;
+
+function pickedSeatModel(options: CouncilLineupOptions, seat: SeatOption, picked: Record<string, string>): string {
+  const model = picked[seatModelKey(seat)] ?? '';
+  return (options.models[seat.agentId] ?? []).some((item) => item.id === model) ? model : '';
+}
+
+/** 다 골랐으면 서버에 보낼 선택을, 아직이면 null을 돌려준다. "자리마다 직접"은 모든 자리의 모델을 골라야 다 고른 것이다. */
+function lineupChoice(
+  options: CouncilLineupOptions | null,
+  preset: string,
+  effort: string,
+  picked: Record<string, string>
+): CouncilLineupChoice | null {
+  if (!options || !preset || !effort) return null;
+  if (preset !== COUNCIL_LINEUP_CUSTOM) return { preset, effort };
+  const seats: Record<string, { model: string }> = {};
+  for (const seat of options.seats) {
+    const model = pickedSeatModel(options, seat, picked);
+    if (!model) return null;
+    seats[seat.seat] = { model };
+  }
+  return { preset, effort, seats };
+}
+
+/** 고른 것이 자리마다 어떤 모델 · 추론 강도가 되는지, 그리고 고른 대로 맞추지 못한 것. */
+function LineupSeats({ lineup }: { lineup: CouncilLineupSummary }) {
+  return (
+    <>
+      <table className="council-table council-lineup-table">
+        <tbody>
+          {lineup.seats.map((seat, idx) => (
+            <tr key={idx}>
+              <th scope="row">{seat.name}</th>
+              <td className="council-text">{seat.text}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {lineup.notes.length > 0 && (
+        <div className="council-notice">
+          <h4>고른 대로 맞추지 못한 것</h4>
+          <ul>
+            {lineup.notes.map((note, idx) => (
+              <li key={idx} className="council-text">
+                {note}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </>
+  );
 }
 
 function SetupPanel({
@@ -157,6 +233,14 @@ function SetupPanel({
   const [autoApprove, setAutoApprove] = useState(false);
   const agendaFocused = useRef(false);
 
+  // 모델 조합 · 추론 강도는 회의마다 직접 고르게 한다. 이전 회의의 값이나 설정값을 미리 골라 두지 않는다.
+  const [preset, setPreset] = useState('');
+  const [effort, setEffort] = useState('');
+  const [seatModels, setSeatModels] = useState<Record<string, string>>({});
+  const [lineupAnswer, setLineupAnswer] = useState<LineupAnswer | null>(null);
+  const [lineupRetry, setLineupRetry] = useState(0);
+  const lineupName = useId();
+
   // 저장 응답이 늦게 돌아왔을 때 그사이 이어서 쓴 글이 지워지지 않도록, 입력 중에는 맞추지 않는다.
   useEffect(() => {
     if (!agendaFocused.current) setAgenda(session.agenda);
@@ -177,6 +261,55 @@ function SetupPanel({
         ? 'claude'
         : enabledIds[0];
 
+  // 참석자 · 사회자가 정해져야 자리가 정해지고, 자리가 정해져야 고를 수 있는 모델을 받을 수 있다.
+  const seatsKey = selected.length >= 2 && moderator ? JSON.stringify([selected, moderator]) : null;
+  const lineupOptions =
+    seatsKey !== null && lineupAnswer?.seatsKey === seatsKey ? (lineupAnswer.options ?? null) : null;
+  const choice = lineupChoice(lineupOptions, preset, effort, seatModels);
+  // 요청 내용이 곧 열쇠다. 고른 것이 바뀌면 열쇠가 바뀌어 다시 묻고, 예전 요청의 답은 열쇠가 달라 쓰이지 않는다.
+  const requestKey =
+    seatsKey !== null
+      ? JSON.stringify({
+          participantAgentIds: selected,
+          moderatorAgentId: moderator,
+          ...(choice ? { lineup: choice } : {}),
+        })
+      : null;
+  const answered = requestKey !== null && lineupAnswer?.requestKey === requestKey ? lineupAnswer : null;
+  const lineupError = answered?.error ?? null;
+  const resolved = choice && answered?.resolved ? answered.resolved : null;
+
+  useEffect(() => {
+    if (requestKey === null || seatsKey === null) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { resolved: summary, ...options } = await api.councilLineup(JSON.parse(requestKey));
+        if (!cancelled) setLineupAnswer({ seatsKey, requestKey, options, resolved: summary });
+      } catch (err) {
+        if (cancelled) return;
+        // 선택지는 이미 받아 둔 것을 계속 보여 준다. 그래야 다른 것을 골라 다시 확인할 수 있다.
+        setLineupAnswer((before) => ({
+          seatsKey,
+          requestKey,
+          options: before?.seatsKey === seatsKey ? before.options : undefined,
+          error: errorText(err),
+        }));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [requestKey, seatsKey, lineupRetry]);
+
+  const retryLineup = () => {
+    // 실패한 답만 지운다. 받아 둔 선택지는 남겨야 고르던 화면이 사라지지 않는다.
+    setLineupAnswer((before) =>
+      before ? { seatsKey: before.seatsKey, requestKey: '', options: before.options } : before
+    );
+    setLineupRetry((n) => n + 1);
+  };
+
   const blocked = otherRunning
     ? '이 세션에서 다른 작업이 실행 중입니다. 끝나거나 중단한 뒤에 시작할 수 있습니다.'
     : !agenda.trim()
@@ -185,7 +318,19 @@ function SetupPanel({
         ? `참석자가 2명 이상 필요합니다. 지금은 ${selected.length}명입니다.`
         : !moderator
           ? '사회자를 맡을 AI가 없습니다. 설정에서 AI를 켜 주세요.'
-          : null;
+          : !lineupOptions
+            ? lineupError
+              ? '고를 수 있는 모델을 불러오지 못했습니다. 다시 불러온 뒤에 시작할 수 있습니다.'
+              : '고를 수 있는 모델을 불러오는 중입니다.'
+            : !preset || !effort
+              ? '모델 조합과 추론 강도를 고르면 시작할 수 있습니다.'
+              : !choice
+                ? '자리마다 쓸 모델을 모두 고르면 시작할 수 있습니다.'
+                : lineupError
+                  ? '이 선택으로는 시작할 수 없습니다. 모델 조합 아래의 안내를 확인해 주세요.'
+                  : !resolved
+                    ? '고른 모델을 확인하는 중입니다.'
+                    : null;
 
   const toggleAgent = (id: AgentId) =>
     setPicked(selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id]);
@@ -298,6 +443,136 @@ function SetupPanel({
         </div>
       </div>
 
+      <div className="council-field">
+        <span className="field-label">모델 조합 (회의마다 직접 고릅니다)</span>
+        {seatsKey === null ? (
+          <div className="council-muted">참석자와 사회자를 정하면 고를 수 있습니다.</div>
+        ) : !lineupOptions ? (
+          lineupError ? (
+            <div className="council-notice">
+              <h4>고를 수 있는 모델을 불러오지 못했습니다</h4>
+              <div className="council-text">{lineupError}</div>
+              <button
+                type="button"
+                className="btn-sm"
+                style={{ marginTop: 8 }}
+                onClick={retryLineup}
+              >
+                <RefreshCw size={13} />
+                다시 불러오기
+              </button>
+            </div>
+          ) : (
+            <div className="council-muted council-chip-row">
+              <Loader2 size={13} className="spin" />
+              고를 수 있는 모델을 불러오는 중
+            </div>
+          )
+        ) : (
+          <>
+            <div className="council-options" role="radiogroup" aria-label="모델 조합">
+              {lineupOptions.presets.map((item) => (
+                <label key={item.id} className="council-option">
+                  <input
+                    type="radio"
+                    name={lineupName}
+                    value={item.id}
+                    checked={preset === item.id}
+                    disabled={starting}
+                    onChange={() => setPreset(item.id)}
+                  />
+                  <span>
+                    <strong>{item.label}</strong>
+                    <span className="council-muted council-text">{item.text || item.description}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            {preset === COUNCIL_LINEUP_CUSTOM && (
+              <div className="council-seat-grid">
+                {lineupOptions.seats.map((seat) => (
+                  <label key={seatModelKey(seat)}>
+                    <span className="field-label">{seat.name}의 모델</span>
+                    <select
+                      value={pickedSeatModel(lineupOptions, seat, seatModels)}
+                      disabled={starting}
+                      onChange={(e) =>
+                        setSeatModels((before) => ({ ...before, [seatModelKey(seat)]: e.target.value }))
+                      }
+                    >
+                      <option value="" disabled>
+                        모델을 골라 주세요
+                      </option>
+                      {(lineupOptions.models[seat.agentId] ?? []).map((model) => (
+                        <option key={model.id} value={model.id}>
+                          {model.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {lineupOptions && (
+        <div className="council-field">
+          <label className="field-label" htmlFor="council-effort">
+            추론 강도 (회의마다 직접 고릅니다)
+          </label>
+          <select
+            id="council-effort"
+            value={effort}
+            disabled={starting}
+            onChange={(e) => setEffort(e.target.value)}
+          >
+            <option value="" disabled>
+              추론 강도를 골라 주세요
+            </option>
+            {lineupOptions.efforts.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.label} ({item.id})
+              </option>
+            ))}
+          </select>
+          <div className="council-muted" style={{ marginTop: 6 }}>
+            {lineupOptions.efforts.find((item) => item.id === effort)?.description ??
+              '추론 강도는 AI가 답하기 전에 얼마나 오래 생각하는지입니다. 높을수록 느리고 사용량이 늘어납니다.'}
+          </div>
+        </div>
+      )}
+
+      {lineupOptions && choice && (
+        <div className="council-field">
+          <span className="field-label">이렇게 시작합니다</span>
+          {resolved ? (
+            <LineupSeats lineup={resolved} />
+          ) : lineupError ? (
+            <div className="council-notice">
+              <h4>이 선택으로는 시작할 수 없습니다</h4>
+              <div className="council-text">{lineupError}</div>
+              <button
+                type="button"
+                className="btn-sm"
+                style={{ marginTop: 8 }}
+                disabled={starting}
+                onClick={retryLineup}
+              >
+                <RefreshCw size={13} />
+                다시 확인
+              </button>
+            </div>
+          ) : (
+            <div className="council-muted council-chip-row">
+              <Loader2 size={13} className="spin" />
+              고른 모델을 확인하는 중
+            </div>
+          )}
+        </div>
+      )}
+
       <label className="council-chip-row council-field">
         <input
           type="checkbox"
@@ -320,12 +595,14 @@ function SetupPanel({
           className="btn-primary"
           disabled={starting || blocked !== null}
           onClick={() => {
-            if (!moderator) return;
+            // 미리 보여 준 것(resolved)이 없으면 보내지 않는다. 보여 준 것과 다른 모델로 열리지 않게 하기 위해서다.
+            if (!moderator || !choice || !resolved) return;
             onStart({
               kind,
               agenda,
               participantAgentIds: selected,
               moderatorAgentId: moderator,
+              lineup: choice,
               autoApproveBrief: autoApprove,
             });
           }}
@@ -613,15 +890,36 @@ function ParticipantTable({
   const fields = COUNCIL_FIELD_LABEL[council.kind];
   // 사회자는 상태 칸이 따로 없어서, 사회자가 맡은 단계인지로 진행 여부를 판단한다.
   const moderatorWorking = running && council.phase !== 'reviewing' && council.phase !== 'discussing';
+  // 이 칸이 생기기 전에 열린 회의에는 고른 기록이 없다. 그때는 모델 칸을 보여 주지 않는다.
+  const lineup = council.lineup;
   return (
     <div className="council-card">
       <h3>참석자</h3>
+      {lineup && (
+        <p className="council-text">
+          모델 조합 <strong>{lineup.presetLabel}</strong> · 추론 강도 <strong>{lineup.effortLabel}</strong>
+          <span className="council-muted"> — 회의를 시작할 때 고른 값입니다.</span>
+        </p>
+      )}
+      {lineup && lineup.notes.length > 0 && (
+        <div className="council-notice">
+          <h4>고른 대로 맞추지 못한 것</h4>
+          <ul>
+            {lineup.notes.map((note, idx) => (
+              <li key={idx} className="council-text">
+                {note}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <div className="council-table-wrap">
         <table className="council-table">
           <thead>
             <tr>
               <th>이름</th>
               <th>AI</th>
+              {lineup && <th>모델 · 추론 강도</th>}
               <th>맡은 관점</th>
               <th>상태</th>
               <th>낸 {fields.item} 수</th>
@@ -631,7 +929,15 @@ function ParticipantTable({
             <tr>
               <td className="nowrap">사회자</td>
               <td className="nowrap">{council.moderator.agentId.toUpperCase()}</td>
-              <td>
+              {lineup && (
+                <td className="nowrap">
+                  {councilSeatText({
+                    model: council.moderator.modelOverride,
+                    effort: council.moderator.effortOverride,
+                  })}
+                </td>
+              )}
+              <td className="council-lens">
                 회의 진행과 쟁점 정리
                 {running && <ActivityLines items={activity.moderator} />}
               </td>
@@ -652,7 +958,12 @@ function ParticipantTable({
                 <tr key={p.id}>
                   <td className="nowrap">{p.label}</td>
                   <td className="nowrap">{p.agentId.toUpperCase()}</td>
-                  <td>
+                  {lineup && (
+                    <td className="nowrap">
+                      {councilSeatText({ model: p.modelOverride, effort: p.effortOverride })}
+                    </td>
+                  )}
+                  <td className="council-lens">
                     <div className="council-text">{p.lens}</div>
                     {summary && <div className="council-muted council-text">총평: {summary}</div>}
                     {p.error && (

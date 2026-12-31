@@ -11,6 +11,8 @@ import type {
   CouncilDetail,
   CouncilIssue,
   CouncilListItem,
+  LineupChoice,
+  LineupOptions,
   Place,
   Project,
   Result
@@ -37,6 +39,22 @@ type ShowAnswer = Pick<CouncilDetail, 'status' | 'updatedAt' | 'stepIndex' | 'la
     issues: CouncilIssue[]
     final?: CouncilDetail['final']
   }
+}
+
+// 회의 도구가 주는 모델에는 그 모델이 받는 강도 목록도 있지만 화면에서는 쓰지 않는다.
+type LineupAnswer = Omit<LineupOptions, 'models'> & {
+  models: Record<string, { id: string; label: string; efforts?: string[] }[]>
+}
+
+/** 고른 조합 · 강도 · 자리별 모델을 회의 도구의 인자로 바꾼다. 미리 보기와 시작이 같은 인자를 써야 본 것과 도는 것이 같다. */
+function choiceArgs(choice: LineupChoice): string[] {
+  return [
+    '--lineup',
+    choice.lineup,
+    '--effort',
+    choice.effort,
+    ...Object.entries(choice.seats).flatMap(([seat, model]) => ['--seat', `${seat}=${model}`])
+  ]
 }
 
 type Workspace = { id: string; name: string; project?: string | null; path: string; hostId: string | null }
@@ -199,7 +217,28 @@ export default function activate(orca: OrcaWorkerApi): void {
     )
   }))
 
-  orca.panels.handle('council.start', ({ project, kind, agenda, files }) =>
+  orca.panels.handle('council.lineup', async ({ choice }): Promise<Result<{ options: LineupOptions }>> => {
+    // 한글이 든 답이라, 터미널 설정과 상관없이 읽히도록 ASCII로 받는다.
+    const answer = await council<LineupAnswer>(['lineup', '--ascii', ...(choice ? choiceArgs(choice) : [])])
+    if (!answer.ok) return answer
+    const { seats, presets, efforts, models, configPath, resolved } = answer
+    return {
+      ok: true,
+      options: {
+        seats,
+        presets,
+        efforts: efforts.map(({ id, label, description }) => ({ id, label, description })),
+        models: Object.fromEntries(
+          Object.entries(models).map(([agentId, list]) => [agentId, list.map(({ id, label }) => ({ id, label }))])
+        ),
+        configPath,
+        // 아직 고르지 않았을 때는 칸째로 뺀다. Orca는 undefined가 든 답을 통째로 거절한다.
+        ...(resolved && { resolved })
+      }
+    }
+  })
+
+  orca.panels.handle('council.start', ({ project, kind, agenda, files, choice }) =>
     withTextFile(agenda, (agendaFile) =>
       council<{ sessionId: string }>(
         [
@@ -211,6 +250,8 @@ export default function activate(orca: OrcaWorkerApi): void {
           '--agenda-file',
           agendaFile,
           ...files.flatMap((file) => ['--file', file]),
+          // 모델 조합과 추론 강도는 회의마다 사용자가 화면에서 고른 것만 넘긴다. 없으면 회의 도구가 시작을 거부한다.
+          ...choiceArgs(choice),
           '--detach'
         ],
         RUN_TIMEOUT_MS

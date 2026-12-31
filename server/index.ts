@@ -37,17 +37,27 @@ import {
 } from './engine/store.js';
 import {
   CouncilBusyError,
+  CouncilInputError,
   abortCouncil,
   continueCouncil,
   exportCouncilTasks,
   getCouncilSnapshot,
   isCouncilRunningElsewhere,
+  planCouncilSeats,
   renderCouncilReportHtml,
   reviseCouncilBrief,
   startCouncil,
   waitForCouncilRun,
   type CouncilParticipantSpec,
 } from './engine/council.js';
+import {
+  LINEUP_REQUIRED_MESSAGE,
+  describeLineupOptions,
+  loadLineupCatalog,
+  resolveLineupChoice,
+  summarizeLineup,
+  type LineupChoice,
+} from './engine/councilLineup.js';
 import type { BriefEdits } from './engine/councilRules.js';
 import { createSession } from './engine/sessions.js';
 import {
@@ -499,6 +509,32 @@ function sendCouncilError(res: express.Response, err: unknown): void {
 
 const COUNCIL_CHECKPOINTS: CouncilCheckpoint[] = ['plan', 'midpoint', 'final'];
 
+// 회의를 시작하기 전에 고를 수 있는 모델 조합과 추론 강도. lineup을 함께 보내면 그 선택이 자리마다
+// 어떤 모델 · 강도가 되는지도 돌려준다(회의는 시작하지 않는다). 시작 화면이 고른 결과를 미리 보여 주는 데 쓴다.
+app.post('/api/council/lineup', async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as {
+      participantAgentIds?: AgentId[];
+      moderatorAgentId?: AgentId;
+      lineup?: LineupChoice;
+    };
+    const plan = await planCouncilSeats({
+      participantAgentIds: body.participantAgentIds,
+      moderatorAgentId: body.moderatorAgentId,
+    });
+    const config = await loadConfig();
+    const catalog = await loadLineupCatalog(plan);
+    const options = describeLineupOptions({ plan, config, catalog });
+    const choice = body.lineup?.preset && body.lineup?.effort ? body.lineup : undefined;
+    res.json({
+      ...options,
+      ...(choice ? { resolved: summarizeLineup(await resolveLineupChoice({ choice, plan, config }), plan) } : {}),
+    });
+  } catch (err) {
+    sendCouncilError(res, err);
+  }
+});
+
 app.post('/api/sessions/:id/council/start', async (req, res) => {
   try {
     const body = (req.body ?? {}) as {
@@ -507,20 +543,26 @@ app.post('/api/sessions/:id/council/start', async (req, res) => {
       participantAgentIds?: AgentId[];
       participants?: CouncilParticipantSpec[];
       moderatorAgentId?: AgentId;
-      moderatorModel?: string;
-      moderatorEffort?: string;
+      // 사용자가 시작 화면에서 고른 모델 조합과 추론 강도. 없으면 시작하지 않는다.
+      lineup?: LineupChoice;
       autoApproveBrief?: boolean;
       limits?: Partial<CouncilLimits>;
     };
+    const choice = body.lineup;
+    if (!choice?.preset || !choice?.effort) throw new CouncilInputError(LINEUP_REQUIRED_MESSAGE);
+    const seats = {
+      participantAgentIds: body.participantAgentIds,
+      participants: body.participants,
+      moderatorAgentId: body.moderatorAgentId,
+    };
+    const plan = await planCouncilSeats(seats);
+    const lineup = await resolveLineupChoice({ choice, plan, config: await loadConfig() });
     await startCouncil({
       projectPath: body.projectPath,
       sessionId: req.params.id,
       kind: body.kind,
-      participantAgentIds: body.participantAgentIds,
-      participants: body.participants,
-      moderatorAgentId: body.moderatorAgentId,
-      moderatorModel: body.moderatorModel,
-      moderatorEffort: body.moderatorEffort,
+      ...seats,
+      lineup,
       autoApproveBrief: body.autoApproveBrief,
       limits: body.limits,
     });

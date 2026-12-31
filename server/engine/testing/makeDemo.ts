@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { continueCouncil, startCouncil } from '../council.js';
 import { createSession } from '../sessions.js';
-import { DEMO_AGENDA, DEMO_PLAN_DOC, demoReviewScript, installFakeAgents, type FakeScript } from './fakeAgents.js';
+import { DEMO_AGENDA, DEMO_LINEUP, DEMO_PLAN_DOC, demoReviewScript, installFakeAgents, type FakeScript } from './fakeAgents.js';
 
 // AI를 부르지 않고 회의 표본을 만든다: 화면 · 보고서 · Orca 패널을 사용량 없이 미리 보기 위한 것이다.
 //   npx tsx server/engine/testing/makeDemo.ts <만들 폴더>
@@ -33,14 +33,14 @@ async function main(): Promise<void> {
 
   await run(demoReviewScript(), async () => {
     const session = await open('저장 계획 검토 (끝난 회의)');
-    await (await startCouncil({ projectPath: target, sessionId: session.id, kind: 'review' })).finished;
+    await (await startCouncil({ projectPath: target, sessionId: session.id, kind: 'review', lineup: DEMO_LINEUP })).finished;
     const done = await (await continueCouncil({ projectPath: target, sessionId: session.id })).finished;
     made.push({ id: done.id, phase: done.council?.phase ?? '?' });
   });
 
   await run(demoReviewScript(), async () => {
     const session = await open('저장 계획 검토 (목적서 확인 대기)');
-    const gate = await (await startCouncil({ projectPath: target, sessionId: session.id, kind: 'review' })).finished;
+    const gate = await (await startCouncil({ projectPath: target, sessionId: session.id, kind: 'review', lineup: DEMO_LINEUP })).finished;
     made.push({ id: gate.id, phase: gate.council?.phase ?? '?' });
   });
 
@@ -51,7 +51,7 @@ async function main(): Promise<void> {
   await run(broken, async () => {
     const session = await open('저장 계획 검토 (오류로 멈춤)');
     const failed = await (
-      await startCouncil({ projectPath: target, sessionId: session.id, kind: 'review', autoApproveBrief: true })
+      await startCouncil({ projectPath: target, sessionId: session.id, kind: 'review', autoApproveBrief: true, lineup: DEMO_LINEUP })
     ).finished;
     made.push({ id: failed.id, phase: failed.council?.phase ?? '?' });
   });

@@ -1,5 +1,5 @@
-import type { AgentId } from '../../../shared/types.js';
-import { setAdapterForTesting } from '../../adapters/registry.js';
+import type { AgentId, AgentModelsMap, CouncilLineup } from '../../../shared/types.js';
+import { setAdapterForTesting, setModelCatalogForTesting } from '../../adapters/registry.js';
 import type { AgentAdapter, AgentRunRequest, AgentRunResult } from '../../adapters/types.js';
 import { createEmptyUsage } from '../../usage/tracker.js';
 import {
@@ -138,6 +138,8 @@ export function installFakeAgents(script: FakeScript, options: { delayMs?: numbe
     };
     return setAdapterForTesting(agentId, adapter);
   });
+  // 모델 목록도 가짜로 바꾼다. 진짜 목록은 이 컴퓨터에 깔린 도구를 실행해서 받기 때문이다.
+  restores.push(setModelCatalogForTesting(DEMO_MODEL_CATALOG));
 
   return {
     calls,
@@ -145,6 +147,54 @@ export function installFakeAgents(script: FakeScript, options: { delayMs?: numbe
     restore: () => restores.forEach((restore) => restore()),
   };
 }
+
+// ── 모델 목록과 조합 ──────────────────────────────────────────────────────────
+
+const FIVE = ['low', 'medium', 'high', 'xhigh', 'max'];
+const agyModel = (base: string, title: string, level: string) => ({
+  id: `${base}-${level}`,
+  label: `${title} (${level[0].toUpperCase()}${level.slice(1)}) (${base}-${level})`,
+  efforts: FIVE,
+});
+
+/**
+ * 가짜 모델 목록. 실제 도구들의 모양을 본떴다: AGY는 강도가 이름에 붙고 모델마다 있는 강도가 다르며(Carbon은 xhigh 없음),
+ * Codex는 모델마다 받는 강도가 다르다.
+ */
+export const DEMO_MODEL_CATALOG: AgentModelsMap = {
+  claude: [
+    { id: 'opus', label: 'Opus 최신 별칭 (opus)', efforts: FIVE },
+    { id: 'haiku', label: 'Haiku 최신 별칭 (haiku)', efforts: FIVE },
+  ],
+  agy: [
+    ...['low', 'medium', 'high', 'xhigh'].map((level) => agyModel('gemini-helium', 'Gemini Helium', level)),
+    ...['low', 'medium', 'high', 'xhigh'].map((level) => agyModel('gemini-4-neon', 'Gemini Neon', level)),
+    ...['low', 'medium', 'high'].map((level) => agyModel('gemini-4-carbon', 'Gemini Carbon', level)),
+    { id: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon) (gemini-pro-orchestrator)', efforts: FIVE },
+  ],
+  codex: [
+    { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol (gpt-6.2-sol)', efforts: [...FIVE, 'ultra'] },
+    { id: 'gpt-6-luna', label: 'GPT-6-Luna (gpt-6-luna)', efforts: ['low', 'medium', 'high'] },
+  ],
+};
+
+/**
+ * 엔진을 직접 부르는 테스트가 쓰는 조합. 세 도구와 사회자 자리를 모두 채워 두어 참석자를 어떻게 골라도 맞는다.
+ * (가짜 참석자는 모델을 가리지 않는다. 고른 값이 그대로 전달되는지는 따로 확인한다.)
+ */
+export const DEMO_LINEUP: CouncilLineup = {
+  preset: 'config',
+  presetLabel: '설정값 그대로',
+  effort: 'config',
+  effortLabel: '설정값 그대로',
+  agents: {
+    claude: { model: '', effort: 'medium' },
+    agy: { model: '', effort: '' },
+    codex: { model: '', effort: '' },
+  },
+  moderator: { model: '', effort: 'medium' },
+  notes: [],
+};
 
 // ── 기본 대본 ────────────────────────────────────────────────────────────────
 // "저장 기능 계획서 검토" 한 편. 확인됨 · 사소 · 기각 · 사용자 결정 · 반대가 남은 확인됨이 모두 나오도록 짰다.

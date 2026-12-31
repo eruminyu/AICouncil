@@ -2372,6 +2372,67 @@ textarea:focus {
   background: var(--accent-soft);
 }
 
+/* 회의를 시작할 때 고르는 모델 조합. 설명이 길어 버튼이 아니라 세로 목록으로 둔다. */
+.council-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 760px;
+}
+
+.council-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.council-option:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.council-option:has(input:disabled) {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.council-option input {
+  margin: 3px 0 0;
+  flex: none;
+}
+
+.council-option > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.council-seat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px 16px;
+  max-width: 760px;
+  margin-top: 10px;
+}
+
+.council-seat-grid select {
+  width: 100%;
+}
+
+.council-lineup-table {
+  width: auto;
+  max-width: 760px;
+}
+
+.council-lineup-table th {
+  padding-left: 0;
+}
+
 .council-edit-row {
   display: flex;
   gap: 6px;
@@ -2410,6 +2471,11 @@ textarea:focus {
 
 .council-table td.nowrap {
   white-space: nowrap;
+}
+
+/* 좁은 창에서 글이 한 글자씩 꺾이지 않게 한다. 모자라는 너비는 표가 옆으로 밀리며 채운다. */
+.council-table td.council-lens {
+  min-width: 220px;
 }
 
 .council-issue-row {

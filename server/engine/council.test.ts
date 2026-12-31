@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import type { Response } from 'express';
-import type { AgentId, CouncilIssue, CouncilState, SessionState } from '../../shared/types.js';
+import type { AgentId, CouncilIssue, CouncilLineup, CouncilState, SessionState } from '../../shared/types.js';
 import { getAdapter, setAdapterForTesting } from '../adapters/registry.js';
 import { eventBus } from './bus.js';
 import {
@@ -24,6 +24,7 @@ import { createSession } from './sessions.js';
 import { persistLiveSession } from './store.js';
 import {
   DEMO_AGENDA,
+  DEMO_LINEUP,
   DEMO_PLAN_DOC,
   demoReviewScript,
   installFakeAgents,
@@ -97,7 +98,7 @@ const sorted = (items: string[]) => [...items].sort();
 
 /** 목적서 확인까지 간 뒤 승인해서 끝까지 돌린다. */
 async function runToEnd(projectPath: string, sessionId: string): Promise<SessionState> {
-  await (await startCouncil({ projectPath, sessionId, kind: 'review' })).finished;
+  await (await startCouncil({ projectPath, sessionId, kind: 'review', lineup: DEMO_LINEUP })).finished;
   return (await continueCouncil({ projectPath, sessionId })).finished;
 }
 
@@ -107,7 +108,7 @@ test('문서 검토: 목적서 확인에서 멈추고, 승인하면 정해진 �
     const session = await newSession(project);
     const paths = councilPaths(project, session.id);
 
-    const gate = await (await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review' })).finished;
+    const gate = await (await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', lineup: DEMO_LINEUP })).finished;
     const atGate = councilOf(gate);
     assert.equal(atGate.phase, 'awaiting_brief');
     assert.equal(gate.runStatus, 'paused_gate');
@@ -226,7 +227,7 @@ test('지적이 하나도 없으면 정리 · 문답 없이 "문제 없음"으�
     const project = await makeProject();
     const session = await newSession(project);
     const done = await (
-      await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', autoApproveBrief: true })
+      await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', autoApproveBrief: true, lineup: DEMO_LINEUP })
     ).finished;
     const council = councilOf(done);
 
@@ -288,7 +289,7 @@ test('사회자가 실패하면 다른 도구가 이어받고, 모두 실패하�
   takeover.agy = { ...takeover.agy, brief };
   await withFakes(takeover, async (fakes) => {
     const session = await newSession(project);
-    const gate = await (await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review' })).finished;
+    const gate = await (await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', lineup: DEMO_LINEUP })).finished;
     const council = councilOf(gate);
     assert.deepEqual(fakes.trace(), ['claude:brief', 'agy:brief']);
     assert.equal(council.moderator.agentId, 'agy', '남은 회의의 사회도 이어받은 쪽이 맡는다');
@@ -301,7 +302,7 @@ test('사회자가 실패하면 다른 도구가 이어받고, 모두 실패하�
   await withFakes(none, async (fakes) => {
     const session = await newSession(project);
     const gate = await (
-      await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', autoApproveBrief: true })
+      await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', autoApproveBrief: true, lineup: DEMO_LINEUP })
     ).finished;
     const council = councilOf(gate);
     assert.equal(council.phase, 'awaiting_brief', '사회자가 쓰지 못한 목적서는 자동 승인하지 않는다');
@@ -376,12 +377,12 @@ test('중단하면 진행 중이던 호출을 멈추고, 같은 목적서로 다
   await withFakes(
     demoReviewScript(),
     async () => {
-      await (await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review' })).finished;
+      await (await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', lineup: DEMO_LINEUP })).finished;
       const run = await continueCouncil({ projectPath: project, sessionId: session.id });
 
       // 실행 중에는 같은 세션을 또 돌릴 수 없다.
       await assert.rejects(continueCouncil({ projectPath: project, sessionId: session.id }), CouncilBusyError);
-      await assert.rejects(startCouncil({ projectPath: project, sessionId: session.id, kind: 'review' }), CouncilBusyError);
+      await assert.rejects(startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', lineup: DEMO_LINEUP }), CouncilBusyError);
       assert.equal((await getCouncilSnapshot({ projectPath: project, sessionId: session.id })).running, true);
 
       assert.equal(await abortCouncil({ sessionId: session.id }), true);
@@ -430,7 +431,7 @@ test('승인 · 다시 쓰기 · 재시도는 시작을 알리는 첫 저장부�
     await withFakes(
       demoReviewScript(),
       async () => {
-        await (await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review' })).finished;
+        await (await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', lineup: DEMO_LINEUP })).finished;
 
         seen.length = 0;
         const revising = await reviseCouncilBrief({ projectPath: project, sessionId: session.id, userNote: '버튼 동작은 빼 주세요' });
@@ -487,7 +488,7 @@ test('목적서 확인 단계에서 다시 쓰게 하거나 그만둘 수 있다
   await withFakes(script, async () => {
     const project = await makeProject();
     const session = await newSession(project);
-    await (await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review' })).finished;
+    await (await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', lineup: DEMO_LINEUP })).finished;
 
     await assert.rejects(reviseCouncilBrief({ projectPath: project, sessionId: session.id, userNote: '  ' }), CouncilInputError);
     const revised = await (
@@ -514,20 +515,120 @@ test('시작 조건이 안 맞으면 회의를 열지 않는다', async () => {
   await withFakes(demoReviewScript(), async (fakes) => {
     const project = await makeProject();
     const empty = await newSession(project, '   ');
-    await assert.rejects(startCouncil({ projectPath: project, sessionId: empty.id, kind: 'review' }), CouncilInputError);
+    await assert.rejects(startCouncil({ projectPath: project, sessionId: empty.id, kind: 'review', lineup: DEMO_LINEUP }), CouncilInputError);
 
     const session = await newSession(project);
     await assert.rejects(
-      startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', participantAgentIds: ['claude'] }),
+      startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', participantAgentIds: ['claude'], lineup: DEMO_LINEUP }),
       /2명 이상/
     );
     await assert.rejects(
-      startCouncil({ projectPath: project, sessionId: session.id, kind: 'vote' as never }),
+      startCouncil({ projectPath: project, sessionId: session.id, kind: 'vote' as never, lineup: DEMO_LINEUP }),
       CouncilInputError
     );
     await assert.rejects(continueCouncil({ projectPath: project, sessionId: session.id }), /진행한 회의가 없습니다/);
+
+    // 모델과 추론 강도는 회의마다 사용자가 정한다. 어느 입구(명령줄 · 앱 · 패널)로 들어와도 엔진이 마지막에 막는다.
+    await assert.rejects(
+      startCouncil({ projectPath: project, sessionId: session.id, kind: 'review' } as never),
+      (err: unknown) => err instanceof CouncilInputError && /모델 조합과 추론 강도를 정해야 회의를 시작할 수 있습니다/.test(err.message)
+    );
+    // 앉는 도구의 자리가 빠진 조합도 받지 않는다(빠진 자리를 설정값으로 몰래 채우지 않는다).
+    await assert.rejects(
+      startCouncil({
+        projectPath: project,
+        sessionId: session.id,
+        kind: 'review',
+        lineup: { ...DEMO_LINEUP, agents: { claude: DEMO_LINEUP.agents.claude, agy: DEMO_LINEUP.agents.agy } },
+      }),
+      /Codex에 쓸 모델과 추론 강도가 정해지지 않았습니다/
+    );
+    await assert.rejects(
+      startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', lineup: { ...DEMO_LINEUP, moderator: undefined as never } }),
+      /사회자\(Claude Code\)에 쓸 모델과 추론 강도가 정해지지 않았습니다/
+    );
     assert.deepEqual(fakes.trace(), [], '조건이 안 맞으면 AI를 한 번도 부르지 않는다');
     assert.ok(!(await exists(councilPaths(project, session.id).lock)));
+  });
+});
+
+test('고른 모델 · 추론 강도는 빈 값까지 그대로 넘기고, 사회를 이어받는 쪽도 고른 모델만 쓴다', async () => {
+  // 참석자인 Claude Code와 사회자인 Claude Code는 서로 다른 자리다. 강도를 비운 것은 "그 도구의 기본값"을 고른 것이다.
+  const lineup: CouncilLineup = {
+    preset: 'light',
+    presetLabel: '가볍게',
+    effort: 'low',
+    effortLabel: '낮음',
+    agents: {
+      claude: { model: 'haiku', effort: '' },
+      agy: { model: 'gemini-helium-low', effort: 'low' },
+      codex: { model: '', effort: 'low' },
+    },
+    moderator: { model: 'opus', effort: 'max' },
+    notes: ['Codex: 맞추지 못한 것이 있으면 이렇게 알립니다.'],
+  };
+  const seatOf = (fakes: FakeAgents, agentId: AgentId, step: string) => {
+    const call = fakes.calls.find((item) => item.agentId === agentId && item.step === step);
+    assert.ok(call, `호출이 있어야 한다: ${agentId}:${step}`);
+    return [call.request.agentConfig.model, call.request.agentConfig.effort];
+  };
+  const project = await makeProject();
+
+  await withFakes(demoReviewScript(), async (fakes) => {
+    const session = await newSession(project);
+    const done = await (
+      await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', autoApproveBrief: true, lineup })
+    ).finished;
+    const council = councilOf(done);
+    assert.equal(council.phase, 'done');
+
+    assert.deepEqual(seatOf(fakes, 'claude', 'brief'), ['opus', 'max'], '사회자 자리');
+    assert.deepEqual(seatOf(fakes, 'claude', 'triage'), ['opus', 'max']);
+    assert.deepEqual(seatOf(fakes, 'claude', 'final'), ['opus', 'max']);
+    // 이 테스트의 설정에는 Claude Code의 강도가 medium으로 들어 있다. 고른 빈 값이 그 설정값으로 되돌아가면 안 된다.
+    assert.deepEqual(seatOf(fakes, 'claude', 'review'), ['haiku', ''], '참석자 자리는 고른 그대로');
+    assert.deepEqual(seatOf(fakes, 'claude', 'verify'), ['haiku', '']);
+    assert.deepEqual(seatOf(fakes, 'agy', 'review'), ['gemini-helium-low', 'low']);
+    assert.deepEqual(seatOf(fakes, 'codex', 'review'), ['', 'low']);
+    assert.deepEqual(seatOf(fakes, 'codex', 'raiser'), ['', 'low']);
+
+    assert.deepEqual(council.lineup, lineup, '무엇을 골랐는지 회의 기록에 남는다');
+    assert.deepEqual(
+      [council.log[0].kind, council.log[0].text],
+      ['info', '모델 조합 가볍게 · 추론 강도 낮음 — Claude Code haiku · 기본 강도 / AGY gemini-helium-low / Codex 기본 모델 · low / 사회자(Claude Code) opus · max']
+    );
+    assert.deepEqual([council.log[1].kind, council.log[1].text], ['warn', 'Codex: 맞추지 못한 것이 있으면 이렇게 알립니다.']);
+    // 회의를 다시 읽어도 같다(파일에 남는다).
+    assert.deepEqual((await readCouncilFile(project, session.id))?.council.lineup, lineup);
+  });
+
+  // 사회자가 실패하면 회의에 앉은 다른 도구가 이어받는다. 그때도 그 도구에 고른 모델 · 강도로 부른다.
+  const takeover = demoReviewScript();
+  const brief = takeover.claude?.brief;
+  takeover.claude = { ...takeover.claude, brief: new Error('You have hit your usage limit') };
+  takeover.agy = { ...takeover.agy, brief };
+  await withFakes(takeover, async (fakes) => {
+    const session = await newSession(project);
+    const gate = await (await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', lineup })).finished;
+    const council = councilOf(gate);
+    assert.deepEqual(fakes.trace(), ['claude:brief', 'agy:brief']);
+    assert.deepEqual(seatOf(fakes, 'agy', 'brief'), ['gemini-helium-low', 'low']);
+    assert.deepEqual(council.moderator, { agentId: 'agy', modelOverride: 'gemini-helium-low', effortOverride: 'low' });
+    assert.ok(council.log.some((entry) => entry.kind === 'warn' && entry.text === '남은 회의의 사회는 AGY(gemini-helium-low)가 맡습니다.'));
+  });
+
+  // 회의에 앉지 않은 도구는 고른 적이 없으므로 사회를 넘기지 않는다.
+  const noBackup = demoReviewScript();
+  noBackup.claude = { ...noBackup.claude, brief: new Error('down') };
+  noBackup.agy = { ...noBackup.agy, brief };
+  await withFakes(noBackup, async (fakes) => {
+    const session = await newSession(project);
+    const gate = await (
+      await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', participantAgentIds: ['claude', 'claude'], lineup })
+    ).finished;
+    assert.deepEqual(fakes.trace(), ['claude:brief'], '참석자가 Claude Code뿐이면 AGY에게 넘기지 않는다');
+    assert.equal(councilOf(gate).moderator.agentId, 'claude');
+    assert.equal(councilOf(gate).phase, 'awaiting_brief', '사회자가 쓰지 못한 목적서는 안건을 옮겨 확인을 받는다');
   });
 });
 
@@ -545,16 +646,16 @@ test('켜져 있어도 이 컴퓨터에 없는 도구는 기본 참석자 · 기
 
       // 사용자가 직접 고른 것은 조용히 다른 도구로 바꾸지 않는다.
       await assert.rejects(
-        startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', participantAgentIds: ['claude', 'agy'] }),
+        startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', participantAgentIds: ['claude', 'agy'], lineup: DEMO_LINEUP }),
         /참석자로 고른 .*설치되어 있지 않습니다/
       );
       await assert.rejects(
-        startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', moderatorAgentId: 'claude' }),
+        startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', moderatorAgentId: 'claude', lineup: DEMO_LINEUP }),
         /사회자로 고른 .*설치되어 있지 않습니다/
       );
       assert.deepEqual(fakes.trace(), []);
 
-      const gate = await (await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review' })).finished;
+      const gate = await (await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', lineup: DEMO_LINEUP })).finished;
       const council = councilOf(gate);
       assert.deepEqual(
         council.participants.map((participant) => participant.agentId),
@@ -567,7 +668,7 @@ test('켜져 있어도 이 컴퓨터에 없는 도구는 기본 참석자 · 기
       const restoreAgy = uninstall('agy');
       try {
         const lonely = await newSession(project);
-        await assert.rejects(startCouncil({ projectPath: project, sessionId: lonely.id, kind: 'review' }), /2명 이상이어야 하는데.*1개뿐/);
+        await assert.rejects(startCouncil({ projectPath: project, sessionId: lonely.id, kind: 'review', lineup: DEMO_LINEUP }), /2명 이상이어야 하는데.*1개뿐/);
       } finally {
         restoreAgy();
       }
@@ -597,6 +698,7 @@ test('같은 도구를 여러 번 앉히면 이름에 번호가 붙고, 서로�
     const done = await (
       await startCouncil({
         projectPath: project,
+        lineup: DEMO_LINEUP,
         sessionId: session.id,
         kind: 'review',
         participantAgentIds: ['claude', 'claude'],
@@ -643,7 +745,7 @@ const EMPTY_FINAL = { plainSummary: '정리했습니다.', answers: [], decision
 
 async function runDiscuss(project: string, agenda: string): Promise<{ council: CouncilState; sessionId: string }> {
   const session = await newSession(project, agenda);
-  const done = await (await startCouncil({ projectPath: project, sessionId: session.id, kind: 'discuss', autoApproveBrief: true })).finished;
+  const done = await (await startCouncil({ projectPath: project, sessionId: session.id, kind: 'discuss', autoApproveBrief: true, lineup: DEMO_LINEUP })).finished;
   return { council: councilOf(done), sessionId: session.id };
 }
 
@@ -842,7 +944,7 @@ test('진행하던 프로그램이 죽어 남은 "진행 중" 상태는 오류�
   await withFakes(demoReviewScript(), async () => {
     const project = await makeProject();
     const session = await newSession(project);
-    const gate = await (await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review' })).finished;
+    const gate = await (await startCouncil({ projectPath: project, sessionId: session.id, kind: 'review', lineup: DEMO_LINEUP })).finished;
     const paths = councilPaths(project, session.id);
 
     // 검토 도중 프로세스가 사라진 상황을 만든다.

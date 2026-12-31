@@ -17,6 +17,7 @@ import {
   read,
   RelativeTime,
   Row,
+  Select,
   set,
   settings,
   Spinner,
@@ -33,6 +34,9 @@ import type {
   CouncilListItem,
   CouncilUserDecision,
   Failure,
+  LineupChoice,
+  LineupOptions,
+  LineupSummary,
   Place,
   Project,
   Result
@@ -72,6 +76,19 @@ const newKind = atom<CouncilKind>('review')
 const newAgenda = atom('new-agenda', '', { persist: 'plugin' })
 const newFiles = atom('new-files', '', { persist: 'plugin' })
 
+// 모델 조합과 추론 강도는 회의마다 사용자가 고른다. 지난번 값을 채워 두면 고르지 않은 채 시작하게 되므로
+// 안건과 달리 남겨 두지 않고, 새 회의 화면을 열 때마다 비운다.
+const CUSTOM_LINEUP = 'custom'
+const lineupOptions = atom<LineupOptions | null>(null)
+const lineupError = atom<string | null>(null)
+const newLineup = atom('')
+const newEffort = atom('')
+/** "자리마다 직접"에서 자리 → 고른 모델 */
+const newSeats = atom<Record<string, string>>({})
+/** 지금 고른 것이 자리마다 무엇이 되는지. 이것이 화면에 보인 뒤에만 회의를 시작할 수 있다. */
+const lineupPreview = atom<LineupSummary | null>(null)
+const previewing = atom(false)
+
 let visible: () => boolean = () => true
 let timer: ReturnType<typeof setTimeout> | undefined
 let stamps = ''
@@ -81,6 +98,8 @@ let generation = 0
 // Orca의 화면을 빠르게 옮겨 다니면 먼저 물은 답이 나중에 올 수 있다. 가장 나중에 물은 답만 쓴다.
 let following = 0
 let reloadWanted = false
+// 고른 것을 바꾸는 사이에 늦게 도착한 미리 보기가 지금 고른 것의 것처럼 보이지 않게 한다.
+let lineupTurn = 0
 
 const needsUser = (item: CouncilListItem) =>
   item.phase === 'awaiting_brief' || (item.phase === 'done' && item.userDecisions > 0)
@@ -175,7 +194,54 @@ async function go(next: Screen): Promise<void> {
   set(notice, null)
   set(revising, false)
   set(reviseNote, '')
-  await load()
+  if (next.name === 'new') await loadLineup()
+  else {
+    lineupTurn += 1
+    await load()
+  }
+}
+
+/** 다 골랐으면 그 선택을, 아직이면 null을 돌려준다. "자리마다 직접"은 모든 자리의 모델을 골라야 다 고른 것이다. */
+function currentChoice(): LineupChoice | null {
+  const options = read(lineupOptions)
+  const lineup = read(newLineup)
+  const effort = read(newEffort)
+  if (!options || !lineup || !effort) return null
+  if (lineup !== CUSTOM_LINEUP) return { lineup, effort, seats: {} }
+  const seats = read(newSeats)
+  if (options.seats.some((item) => !seats[item.seat])) return null
+  return { lineup, effort, seats: Object.fromEntries(options.seats.map((item) => [item.seat, seats[item.seat]])) }
+}
+
+/** 고를 수 있는 모델 조합 · 추론 강도를 불러온다. 새 회의 화면을 열 때마다 처음부터 다시 고르게 한다. */
+async function loadLineup(): Promise<void> {
+  const turn = ++lineupTurn
+  set(lineupOptions, null)
+  set(lineupError, null)
+  set(lineupPreview, null)
+  set(previewing, false)
+  set(newLineup, '')
+  set(newEffort, '')
+  set(newSeats, {})
+  const answer = await plugin.request('council.lineup', { choice: null }).catch(toFailure)
+  if (turn !== lineupTurn) return
+  if (answer.ok) set(lineupOptions, answer.options)
+  else set(lineupError, answer.message)
+}
+
+/** 고른 것이 바뀔 때마다, 그 선택이 자리마다 어떤 모델 · 강도가 되는지 회의 도구에 물어 보여 준다. */
+async function previewLineup(): Promise<void> {
+  const turn = ++lineupTurn
+  set(lineupPreview, null)
+  set(lineupError, null)
+  const choice = currentChoice()
+  set(previewing, choice !== null)
+  if (!choice) return
+  const answer = await plugin.request('council.lineup', { choice }).catch(toFailure)
+  if (turn !== lineupTurn) return
+  set(previewing, false)
+  if (answer.ok) set(lineupPreview, answer.options.resolved ?? null)
+  else set(lineupError, answer.message)
 }
 
 function showProject(next: Project | null, failure: Failure | null = null): void {
@@ -265,7 +331,9 @@ export function setup(ctx: PanelContext): void {
 function startCouncil(): Promise<void> | undefined {
   const where = read(project)
   const agenda = read(newAgenda).trim()
-  if (!where || !agenda) return
+  const choice = currentChoice()
+  // 버튼이 잠겨 있어도 한 번 더 막는다. 고른 것의 미리 보기를 사용자가 본 뒤에만 시작한다.
+  if (!where || !agenda || !choice || !read(lineupPreview)) return
   const files = read(newFiles)
     .split('\n')
     .map((line) => line.trim())
@@ -275,7 +343,7 @@ function startCouncil(): Promise<void> | undefined {
     () =>
       plugin.request(
         'council.start',
-        { project: where.path, kind: read(newKind), agenda, files },
+        { project: where.path, kind: read(newKind), agenda, files, choice },
         ACTION_TIMEOUT
       ),
     ({ sessionId }) => {
@@ -392,9 +460,127 @@ function CouncilList() {
   )
 }
 
+/** 고른 것(또는 열린 회의)이 자리마다 어떤 모델 · 추론 강도인지, 그리고 고른 대로 맞추지 못한 것. */
+function LineupSeats({ lineup }: { lineup: LineupSummary }) {
+  return (
+    <Stack gap="sm">
+      <KeyValue
+        label="자리마다 쓰는 모델과 추론 강도"
+        items={[
+          { label: '모델 조합', value: lineup.presetLabel },
+          { label: '추론 강도', value: lineup.effortLabel },
+          ...lineup.seats.map((seat) => ({ label: seat.name, value: seat.text }))
+        ]}
+      />
+      {lineup.notes.length > 0 && (
+        <Callout tone="warning" title="고른 대로 맞추지 못한 것">
+          <Stack gap="xs">
+            {lineup.notes.map((note, index) => (
+              <Text key={index}>{note}</Text>
+            ))}
+          </Stack>
+        </Callout>
+      )}
+    </Stack>
+  )
+}
+
+function LineupPicker({ working }: { working: boolean }) {
+  const options = read(lineupOptions)
+  const error = read(lineupError)
+  if (!options) {
+    if (!error) return <Spinner label="고를 수 있는 모델을 불러오는 중" />
+    return (
+      <Stack gap="sm">
+        <Callout tone="danger" title="고를 수 있는 모델을 불러오지 못했습니다">
+          <Text>{error}</Text>
+        </Callout>
+        <Button icon="refresh" variant="outline" onPress={() => loadLineup()}>
+          다시 불러오기
+        </Button>
+      </Stack>
+    )
+  }
+  const preset = read(newLineup)
+  const effort = read(newEffort)
+  const seats = read(newSeats)
+  const resolved = read(lineupPreview)
+  const effortHint = options.efforts.find((item) => item.id === effort)?.description
+  return (
+    <Stack gap="md">
+      <RadioGroup
+        label="모델 조합 (회의마다 직접 고릅니다)"
+        // 아무것도 골라 두지 않는다. 고르지 않으면 시작할 수 없다.
+        {...(preset ? { value: preset } : {})}
+        disabled={working}
+        onChange={(value) => {
+          set(newLineup, value)
+          return previewLineup()
+        }}
+        options={options.presets.map((item) => ({
+          value: item.id,
+          label: item.label,
+          description: item.text || item.description
+        }))}
+      />
+      {preset === CUSTOM_LINEUP &&
+        options.seats.map((seat) => (
+          <Select
+            key={seat.seat}
+            label={`${seat.name}의 모델`}
+            placeholder="모델을 골라 주세요"
+            {...(seats[seat.seat] ? { value: seats[seat.seat] } : {})}
+            disabled={working}
+            options={(options.models[seat.agentId] ?? []).map((model) => ({ value: model.id, label: model.label }))}
+            onChange={(value) => {
+              update(newSeats, (previous) => ({ ...previous, [seat.seat]: value }))
+              return previewLineup()
+            }}
+          />
+        ))}
+      <Select
+        label="추론 강도 (회의마다 직접 고릅니다)"
+        placeholder="추론 강도를 골라 주세요"
+        {...(effort ? { value: effort } : {})}
+        disabled={working}
+        options={options.efforts.map((item) => ({ value: item.id, label: `${item.label} (${item.id})` }))}
+        onChange={(value) => {
+          set(newEffort, value)
+          return previewLineup()
+        }}
+      />
+      {effortHint && (
+        <Text muted size="xs">
+          {effortHint}
+        </Text>
+      )}
+      {read(previewing) && <Spinner label="고른 모델을 확인하는 중" />}
+      {error && (
+        <Stack gap="sm">
+          <Callout tone="danger" title="이 선택으로는 시작할 수 없습니다">
+            <Text>{error}</Text>
+          </Callout>
+          <Button icon="refresh" variant="outline" disabled={working} onPress={() => previewLineup()}>
+            다시 확인
+          </Button>
+        </Stack>
+      )}
+      {resolved && (
+        <Card title="이렇게 시작합니다">
+          <LineupSeats lineup={resolved} />
+        </Card>
+      )}
+      <Text muted size="xs">
+        조합에 들어 있는 모델은 설정 파일의 council.lineups 에서 바꿉니다: {options.configPath}
+      </Text>
+    </Stack>
+  )
+}
+
 function NewCouncil() {
   const review = read(newKind) === 'review'
   const working = read(busy) !== null
+  const ready = read(lineupPreview) !== null
   return (
     <Stack gap="md">
       <Heading level={2}>새 회의</Heading>
@@ -424,11 +610,14 @@ function NewCouncil() {
         disabled={working}
         onChange={(value) => set(newFiles, value)}
       />
+      <LineupPicker working={working} />
       <Text muted size="xs">
-        시작하면 AI를 불러 사용량이 쓰입니다. 먼저 사회자가 목적서를 씁니다.
+        {ready
+          ? '시작하면 위에 적힌 모델로 AI를 불러 사용량이 쓰입니다. 먼저 사회자가 목적서를 씁니다.'
+          : '모델 조합과 추론 강도를 고르면 시작할 수 있습니다.'}
       </Text>
       <Row gap="xs">
-        <Button icon="play" disabled={working || !read(newAgenda).trim()} onPress={startCouncil}>
+        <Button icon="play" disabled={working || !read(newAgenda).trim() || !ready} onPress={startCouncil}>
           회의 시작
         </Button>
         <Button variant="ghost" disabled={working} onPress={() => go({ name: 'list' })}>
@@ -773,6 +962,15 @@ function CouncilView() {
         </Stack>
       )}
       {brief && <Brief brief={brief} open={status.waitingFor === 'brief'} />}
+      {status.lineup && (
+        // 승인하면 이 모델과 강도로 끝까지 돈다. 승인을 기다릴 때는 펼쳐서 보여 준다.
+        <Collapsible
+          title={`모델 조합 ${status.lineup.presetLabel} · 추론 강도 ${status.lineup.effortLabel}`}
+          defaultOpen={status.waitingFor === 'brief' || status.lineup.notes.length > 0}
+        >
+          <LineupSeats lineup={status.lineup} />
+        </Collapsible>
+      )}
       <Issues data={data} />
       <KeyValue
         label="회의에 든 것"

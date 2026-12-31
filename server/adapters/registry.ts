@@ -14,6 +14,7 @@ import type { AgentAdapter } from './types.js';
 import { ClaudeAdapter } from './claude.js';
 import { AgyAdapter } from './agy.js';
 import { CodexAdapter } from './codex.js';
+import { getDataDir } from '../config.js';
 import { findBinary } from '../utils/windows.js';
 
 const execFileAsync = promisify(execFile);
@@ -205,15 +206,70 @@ export async function listCodexModels(): Promise<ModelOption[]> {
   ];
 }
 
-let agyModelsCache: { fetchedAt: number; models: ModelOption[] } | null = null;
+interface ModelsCacheEntry {
+  fetchedAt: number;
+  models: ModelOption[];
+}
+
+let agyModelsCache: ModelsCacheEntry | null = null;
 
 export function clearModelsCache(): void {
   agyModelsCache = null;
 }
 
+// AGY 목록은 도구를 실행해야 받고, 한 번에 4초쯤 걸린다(2026-12-31에 잰 agy models).
+// 명령줄 도구는 부를 때마다 새 프로세스라 메모리에 둔 것만으로는 매번 다시 받는다. 회의를 시작하려고 고르는 동안
+// (선택지 → 미리 보기 → 시작) 같은 목록을 여러 번 읽으므로, 설정 폴더에도 잠깐 둔다.
+const AGY_MODELS_FILE_TTL_MS = 10 * 60_000;
+
+function agyModelsCacheFile(): string {
+  // Electron의 설정 폴더에는 브라우저 캐시 폴더(Cache)가 따로 있어서, 폴더를 만들지 않고 파일 하나로 둔다.
+  return path.join(getDataDir(), 'agy-models-cache.json');
+}
+
+/** 파일에 둔 목록이 아직 쓸 만하면 돌려준다. 없거나 낡았거나 모양이 틀리면 null. */
+export async function readModelsCacheFile(
+  file: string,
+  now = Date.now(),
+  ttlMs = AGY_MODELS_FILE_TTL_MS
+): Promise<ModelsCacheEntry | null> {
+  try {
+    const parsed = JSON.parse(await fs.readFile(file, 'utf8')) as { fetchedAt?: unknown; models?: unknown };
+    const fetchedAt = typeof parsed.fetchedAt === 'number' ? parsed.fetchedAt : 0;
+    // 시계가 뒤로 돌아가 받은 시각이 미래가 된 것도 낡은 것으로 본다. 그러지 않으면 낡은 목록을 끝없이 쓴다.
+    if (fetchedAt <= 0 || now < fetchedAt || now - fetchedAt >= ttlMs) return null;
+    // 빈 목록은 받는 데 실패했던 흔적일 수 있다. 다시 받게 한다.
+    if (!Array.isArray(parsed.models) || parsed.models.length === 0) return null;
+    const models = parsed.models as ModelOption[];
+    const wellFormed = models.every((item) => item && typeof item.id === 'string' && typeof item.label === 'string');
+    return wellFormed ? { fetchedAt, models } : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function writeModelsCacheFile(file: string, entry: ModelsCacheEntry): Promise<void> {
+  try {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    // 다른 프로세스가 반쯤 쓰인 파일을 읽지 않도록, 따로 쓴 뒤 이름을 바꾼다.
+    const temp = `${file}.${process.pid}.tmp`;
+    await fs.writeFile(temp, JSON.stringify(entry), 'utf8');
+    await fs.rename(temp, file);
+  } catch {
+    // 못 써도 동작에는 지장이 없다. 다음에 다시 받을 뿐이다.
+  }
+}
+
 export async function listAgyModels(forceRefresh = false): Promise<ModelOption[]> {
   if (!forceRefresh && agyModelsCache && Date.now() - agyModelsCache.fetchedAt < 5 * 60_000) {
     return agyModelsCache.models;
+  }
+  if (!forceRefresh) {
+    const stored = await readModelsCacheFile(agyModelsCacheFile());
+    if (stored) {
+      agyModelsCache = stored;
+      return stored.models;
+    }
   }
 
   const binary = await findBinary('agy');
@@ -246,17 +302,38 @@ export async function listAgyModels(forceRefresh = false): Promise<ModelOption[]
       }
     }
     agyModelsCache = { fetchedAt: Date.now(), models };
+    if (models.length > 0) await writeModelsCacheFile(agyModelsCacheFile(), agyModelsCache);
     return models;
   } catch {
     return [];
   }
 }
 
-export async function listAllAgentModels(forceRefresh = false): Promise<AgentModelsMap> {
+let catalogForTesting: AgentModelsMap | null = null;
+
+/**
+ * 테스트 전용 교체 지점. 모델 목록은 실제 도구를 실행하거나(agy models) 사용자의 홈 폴더를 읽어서 만드는데,
+ * 테스트가 그 결과에 기대면 컴퓨터마다 달라지고 느려진다. 돌려주는 함수를 부르면 원래대로 되돌린다.
+ */
+export function setModelCatalogForTesting(catalog: AgentModelsMap): () => void {
+  const previous = catalogForTesting;
+  catalogForTesting = catalog;
+  return () => {
+    catalogForTesting = previous;
+  };
+}
+
+/** 고른 도구들의 모델 목록만 읽는다. AGY 목록은 도구를 실행해서 받으므로, 쓰지 않을 때는 건너뛴다. */
+export async function listAgentModels(ids: AgentId[], forceRefresh = false): Promise<AgentModelsMap> {
+  if (catalogForTesting) return catalogForTesting;
   const [claude, agy, codex] = await Promise.all([
-    listClaudeModels(),
-    listAgyModels(forceRefresh),
-    listCodexModels(),
+    ids.includes('claude') ? listClaudeModels() : [],
+    ids.includes('agy') ? listAgyModels(forceRefresh) : [],
+    ids.includes('codex') ? listCodexModels() : [],
   ]);
   return { claude, agy, codex };
+}
+
+export async function listAllAgentModels(forceRefresh = false): Promise<AgentModelsMap> {
+  return listAgentModels(['claude', 'agy', 'codex'], forceRefresh);
 }

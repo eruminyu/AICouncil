@@ -7,8 +7,8 @@
 import { spawn as spawn2 } from "node:child_process";
 import crypto6 from "node:crypto";
 import fsSync3 from "node:fs";
-import fs11 from "node:fs/promises";
-import path11 from "node:path";
+import fs12 from "node:fs/promises";
+import path12 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // shared/councilLabels.ts
@@ -167,6 +167,53 @@ var COUNCIL_AGENT_LABEL = {
   agy: "AGY",
   codex: "Codex"
 };
+var COUNCIL_EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
+var COUNCIL_EFFORT_LABEL = {
+  low: "낮음",
+  medium: "보통",
+  high: "높음",
+  xhigh: "매우 높음",
+  max: "최대"
+};
+var COUNCIL_EFFORT_HINT = {
+  low: "빠르고 사용량이 적습니다. 간단한 확인에 맞습니다.",
+  medium: "속도와 깊이의 균형입니다.",
+  high: "더 오래 생각합니다. 시간과 사용량이 늘어납니다.",
+  xhigh: "아주 오래 생각합니다. 시간과 사용량이 크게 늘어납니다.",
+  max: "도구가 허용하는 가장 깊은 강도입니다. 가장 느리고 사용량이 가장 많습니다."
+};
+var COUNCIL_LINEUP_CONFIG = "config";
+var COUNCIL_LINEUP_CUSTOM = "custom";
+var COUNCIL_LINEUP_CONFIG_LABEL = "설정값 그대로";
+var COUNCIL_LINEUP_CUSTOM_LABEL = "자리마다 직접";
+var EFFORT_IN_MODEL_NAME = /-(low|medium|high|xhigh|max)$/i;
+function councilSeatText(seat) {
+  const model = seat?.model?.trim() ?? "";
+  const effort = seat?.effort?.trim() ?? "";
+  if (model && EFFORT_IN_MODEL_NAME.test(model)) return model;
+  return `${model || "기본 모델"} · ${effort || "기본 강도"}`;
+}
+function councilLineupSeats(council) {
+  if (!council.lineup) return [];
+  const rows = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const p of council.participants) {
+    if (seen.has(p.agentId)) continue;
+    seen.add(p.agentId);
+    rows.push({
+      name: COUNCIL_AGENT_LABEL[p.agentId] ?? p.agentId,
+      text: councilSeatText({ model: p.modelOverride, effort: p.effortOverride })
+    });
+  }
+  rows.push({
+    name: `사회자(${COUNCIL_AGENT_LABEL[council.moderator.agentId] ?? council.moderator.agentId})`,
+    text: councilSeatText({ model: council.moderator.modelOverride, effort: council.moderator.effortOverride })
+  });
+  return rows;
+}
+function councilLineupText(council) {
+  return councilLineupSeats(council).map((row) => `${row.name} ${row.text}`).join(" / ");
+}
 var COUNCIL_PARTICIPANT_STATUS_LABEL = {
   pending: "대기",
   working: "진행 중",
@@ -224,6 +271,9 @@ function councilBuiltinGlossary(kind) {
 // server/adapters/registry.ts
 import { execFile as execFile3 } from "node:child_process";
 import { promisify as promisify3 } from "node:util";
+import fs7 from "node:fs/promises";
+import os6 from "node:os";
+import path7 from "node:path";
 
 // server/adapters/claude.ts
 import fs3 from "node:fs/promises";
@@ -441,13 +491,60 @@ var DEFAULT_COUNCIL = {
     reviewTimeoutSec: 900,
     shortTimeoutSec: 420,
     moderatorTimeoutSec: 420
-  }
+  },
+  // 회의를 시작할 때 이름으로 고르는 모델 조합. 설정 파일의 council.lineups 에서 바꾸거나 더할 수 있다.
+  // 모델 이름은 도구마다 세대가 바뀌면 달라지므로 코드에 박아 두지 않고 설정에 둔다(여기 값은 처음 채워 넣는 기본값이다).
+  lineups: [
+    {
+      id: "light",
+      label: "가볍게",
+      description: "빠르고 사용량이 적은 모델입니다. 간단한 확인에 맞습니다.",
+      models: { claude: "haiku", agy: "gemini-helium-low", codex: "gpt-6-luna" }
+    },
+    {
+      id: "deep",
+      label: "깊게",
+      description: "상위 모델입니다. 중요한 결정이나 까다로운 검토에 맞습니다.",
+      models: { claude: "opus", agy: "gemini-4-neon-high", codex: "gpt-6.2-sol" }
+    }
+  ]
 };
+var LINEUP_ID = /^[a-z0-9][a-z0-9-]{0,30}$/;
+var RESERVED_LINEUP_IDS = /* @__PURE__ */ new Set(["config", "custom", "default"]);
+var LINEUP_AGENTS = ["claude", "agy", "codex"];
+function cleanLineups(value) {
+  if (!Array.isArray(value)) return null;
+  const seen = /* @__PURE__ */ new Set();
+  const result = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const raw = item;
+    const id = typeof raw.id === "string" ? raw.id.trim().toLowerCase() : "";
+    if (!LINEUP_ID.test(id) || RESERVED_LINEUP_IDS.has(id) || seen.has(id)) continue;
+    const models = {};
+    if (raw.models && typeof raw.models === "object") {
+      for (const agentId of LINEUP_AGENTS) {
+        const model = raw.models[agentId];
+        if (typeof model === "string") models[agentId] = model.trim();
+      }
+    }
+    seen.add(id);
+    result.push({
+      id,
+      label: typeof raw.label === "string" && raw.label.trim() ? raw.label.trim() : id,
+      description: typeof raw.description === "string" ? raw.description.trim() : void 0,
+      models,
+      moderatorModel: typeof raw.moderatorModel === "string" ? raw.moderatorModel.trim() : void 0
+    });
+  }
+  return result;
+}
 function mergeCouncilDefaults(partial) {
   return {
     ...DEFAULT_COUNCIL,
     ...partial ?? {},
-    limits: { ...DEFAULT_COUNCIL.limits, ...partial?.limits ?? {} }
+    limits: { ...DEFAULT_COUNCIL.limits, ...partial?.limits ?? {} },
+    lineups: cleanLineups(partial?.lineups) ?? DEFAULT_COUNCIL.lineups
   };
 }
 var DEFAULT_CONFIG = {
@@ -2058,6 +2155,9 @@ ${evt.message}`;
 
 // server/adapters/registry.ts
 var execFileAsync3 = promisify3(execFile3);
+var CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+var AGY_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+var CODEX_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"];
 var adapters = {
   claude: new ClaudeAdapter(),
   agy: new AgyAdapter(),
@@ -2088,10 +2188,191 @@ async function checkAllAgentsHealth(config) {
     })
   );
 }
+function prettifyClaudeModelId(id) {
+  return id.split("-").map((part, idx, arr) => {
+    if (idx === 0) return part.charAt(0).toUpperCase() + part.slice(1);
+    if (/^\d+$/.test(part) && idx > 0 && /^\d+$/.test(arr[idx - 1])) {
+      return `.${part}`;
+    }
+    if (/^\d+$/.test(part)) return ` ${part}`;
+    return ` ${part.charAt(0).toUpperCase() + part.slice(1)}`;
+  }).join("").replace(/\s+\./g, ".");
+}
+async function listClaudeModels() {
+  const aliases = [
+    { id: "opus", label: "Opus 최신 별칭 (opus)", group: "자동 최신 별칭", efforts: CLAUDE_EFFORTS },
+    { id: "sonnet", label: "Sonnet 최신 별칭 (sonnet)", group: "자동 최신 별칭", efforts: CLAUDE_EFFORTS },
+    { id: "fable", label: "Fable 최신 별칭 (fable)", group: "자동 최신 별칭", efforts: CLAUDE_EFFORTS },
+    { id: "haiku", label: "Haiku 최신 별칭 (haiku)", group: "자동 최신 별칭", efforts: CLAUDE_EFFORTS },
+    { id: "best", label: "최고 티어 자동 선택 (best)", group: "자동 최신 별칭", efforts: CLAUDE_EFFORTS },
+    { id: "opusplan", label: "Opus 기획 + Sonnet 실행 (opusplan)", group: "자동 최신 별칭", efforts: CLAUDE_EFFORTS },
+    { id: "opus[1m]", label: "Opus 1M 컨텍스트 (opus[1m])", group: "자동 최신 별칭", efforts: CLAUDE_EFFORTS },
+    { id: "sonnet[1m]", label: "Sonnet 1M 컨텍스트 (sonnet[1m])", group: "자동 최신 별칭", efforts: CLAUDE_EFFORTS }
+  ];
+  const concreteIds = /* @__PURE__ */ new Set([
+    "claude-fable-5-2",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5"
+  ]);
+  const claudeDir = path7.join(os6.homedir(), ".claude");
+  try {
+    const settingsRaw = await fs7.readFile(path7.join(claudeDir, "settings.json"), "utf8");
+    const settings = JSON.parse(settingsRaw);
+    if (typeof settings.model === "string" && settings.model.startsWith("claude-")) {
+      concreteIds.add(settings.model);
+    }
+    if (settings.modelSettings && typeof settings.modelSettings === "object") {
+      for (const key of Object.keys(settings.modelSettings)) {
+        if (key.startsWith("claude-")) concreteIds.add(key);
+      }
+    }
+  } catch {
+  }
+  try {
+    const statsRaw = await fs7.readFile(path7.join(claudeDir, "stats-cache.json"), "utf8");
+    const stats = JSON.parse(statsRaw);
+    if (stats.modelUsage && typeof stats.modelUsage === "object") {
+      for (const key of Object.keys(stats.modelUsage)) {
+        if (key.startsWith("claude-")) concreteIds.add(key);
+      }
+    }
+  } catch {
+  }
+  const tierRank = (id) => {
+    if (id.includes("fable")) return 0;
+    if (id.includes("opus")) return 1;
+    if (id.includes("sonnet")) return 2;
+    if (id.includes("haiku")) return 3;
+    return 4;
+  };
+  const sortedConcrete = Array.from(concreteIds).sort((a, b) => {
+    const diff = tierRank(a) - tierRank(b);
+    return diff !== 0 ? diff : b.localeCompare(a);
+  });
+  const concreteOptions = sortedConcrete.map((id) => ({
+    id,
+    label: `${prettifyClaudeModelId(id)} (${id})`,
+    group: "고정 모델 버전",
+    efforts: CLAUDE_EFFORTS
+  }));
+  return [...aliases, ...concreteOptions];
+}
+async function listCodexModels() {
+  const cachePath = path7.join(os6.homedir(), ".codex", "models_cache.json");
+  try {
+    const raw = await fs7.readFile(cachePath, "utf8");
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed.models) && parsed.models.length > 0) {
+      const visible = parsed.models.filter((m) => m.slug && m.visibility !== "hide").sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999));
+      if (visible.length > 0) {
+        return visible.map((m) => {
+          const slug = m.slug;
+          const efforts = (m.supported_reasoning_levels ?? []).map((e) => e.effort).filter((e) => Boolean(e));
+          return {
+            id: slug,
+            label: `${m.display_name || slug} (${slug})`,
+            group: "Codex 로컬 캐시 (최신)",
+            efforts: efforts.length > 0 ? efforts : CODEX_DEFAULT_EFFORTS
+          };
+        });
+      }
+    }
+  } catch {
+  }
+  return [
+    { id: "gpt-6.2-sol", label: "GPT-6.2-Sol (gpt-6.2-sol)", efforts: CODEX_DEFAULT_EFFORTS },
+    { id: "gpt-6.2-astra", label: "GPT-6.2-Astra (gpt-6.2-astra)", efforts: CODEX_DEFAULT_EFFORTS },
+    { id: "gpt-6.1-terra", label: "GPT-6.1 Terra (gpt-6.1-terra)", efforts: CODEX_DEFAULT_EFFORTS },
+    { id: "gpt-6.1-sol", label: "GPT-6.1-Sol (gpt-6.1-sol)", efforts: CODEX_DEFAULT_EFFORTS },
+    { id: "gpt-6-astra", label: "GPT-6-Astra (gpt-6-astra)", efforts: CODEX_DEFAULT_EFFORTS },
+    { id: "gpt-6-sol", label: "GPT-6-Sol (gpt-6-sol)", efforts: CODEX_DEFAULT_EFFORTS },
+    { id: "gpt-6-luna", label: "GPT-6-Luna (gpt-6-luna)", efforts: ["low", "medium", "high", "xhigh", "max"] }
+  ];
+}
+var agyModelsCache = null;
+var AGY_MODELS_FILE_TTL_MS = 10 * 6e4;
+function agyModelsCacheFile() {
+  return path7.join(getDataDir(), "agy-models-cache.json");
+}
+async function readModelsCacheFile(file, now = Date.now(), ttlMs = AGY_MODELS_FILE_TTL_MS) {
+  try {
+    const parsed = JSON.parse(await fs7.readFile(file, "utf8"));
+    const fetchedAt = typeof parsed.fetchedAt === "number" ? parsed.fetchedAt : 0;
+    if (fetchedAt <= 0 || now < fetchedAt || now - fetchedAt >= ttlMs) return null;
+    if (!Array.isArray(parsed.models) || parsed.models.length === 0) return null;
+    const models = parsed.models;
+    const wellFormed = models.every((item) => item && typeof item.id === "string" && typeof item.label === "string");
+    return wellFormed ? { fetchedAt, models } : null;
+  } catch {
+    return null;
+  }
+}
+async function writeModelsCacheFile(file, entry) {
+  try {
+    await fs7.mkdir(path7.dirname(file), { recursive: true });
+    const temp = `${file}.${process.pid}.tmp`;
+    await fs7.writeFile(temp, JSON.stringify(entry), "utf8");
+    await fs7.rename(temp, file);
+  } catch {
+  }
+}
+async function listAgyModels(forceRefresh = false) {
+  if (!forceRefresh && agyModelsCache && Date.now() - agyModelsCache.fetchedAt < 5 * 6e4) {
+    return agyModelsCache.models;
+  }
+  if (!forceRefresh) {
+    const stored = await readModelsCacheFile(agyModelsCacheFile());
+    if (stored) {
+      agyModelsCache = stored;
+      return stored.models;
+    }
+  }
+  const binary = await findBinary("agy");
+  if (!binary) return [];
+  try {
+    const { stdout } = await execFileAsync3(binary, ["models"], {
+      windowsHide: true,
+      timeout: 15e3
+    });
+    const models = [];
+    for (const line of stdout.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("Fetching")) continue;
+      const [id, label2] = trimmed.split("	");
+      if (id && !id.includes(" ")) {
+        const cleanId = id.trim();
+        const cleanLabel = (label2 || cleanId).trim();
+        const group = cleanId.startsWith("gemini-") ? "Gemini" : cleanId.startsWith("claude-") ? "Claude (via AGY)" : "기타";
+        models.push({
+          id: cleanId,
+          label: `${cleanLabel} (${cleanId})`,
+          group,
+          efforts: AGY_EFFORTS
+        });
+      }
+    }
+    agyModelsCache = { fetchedAt: Date.now(), models };
+    if (models.length > 0) await writeModelsCacheFile(agyModelsCacheFile(), agyModelsCache);
+    return models;
+  } catch {
+    return [];
+  }
+}
+var catalogForTesting = null;
+async function listAgentModels(ids, forceRefresh = false) {
+  if (catalogForTesting) return catalogForTesting;
+  const [claude, agy, codex] = await Promise.all([
+    ids.includes("claude") ? listClaudeModels() : [],
+    ids.includes("agy") ? listAgyModels(forceRefresh) : [],
+    ids.includes("codex") ? listCodexModels() : []
+  ]);
+  return { claude, agy, codex };
+}
 
 // server/engine/council.ts
-import fs9 from "node:fs/promises";
-import path9 from "node:path";
+import fs10 from "node:fs/promises";
+import path10 from "node:path";
 
 // server/report/councilReport.ts
 var CHECKPOINT_ORDER = ["plan", "midpoint", "final"];
@@ -2566,8 +2847,19 @@ function isPastCheckpoint(council, upTo) {
   const index = phase === "error" || phase === "aborted" ? lastKnownStep(council) : councilStepIndex(phase);
   return index > (upTo === "plan" ? 0 : 3);
 }
+function lineupLine(council) {
+  const lineup = council.lineup;
+  if (!lineup) return "";
+  return `모델 조합 ${str(lineup.presetLabel)} · 추론 강도 ${str(lineup.effortLabel)} — ${councilLineupText(council)}`;
+}
+function renderLineupNotes(pen, lineup) {
+  const notes = pen.bullets(list(lineup.notes));
+  return notes ? `<div class="alert"><h3>고른 대로 맞추지 못한 것</h3>${notes}</div>
+` : "";
+}
 function renderParticipants(pen, council, showSummary) {
-  const tool = (agentId, model, effort) => [pen.plain(label(AGENT_LABEL, agentId)), pen.plain(model), pen.plain(effort)].filter(Boolean).join(" · ");
+  const lineup = council.lineup;
+  const tool = (agentId, model, effort) => lineup ? `${pen.plain(label(AGENT_LABEL, agentId))} · ${pen.plain(councilSeatText({ model, effort }))}` : [pen.plain(label(AGENT_LABEL, agentId)), pen.plain(model), pen.plain(effort)].filter(Boolean).join(" · ");
   const rows = pen.each(
     list(council.participants),
     (p) => {
@@ -2585,9 +2877,11 @@ function renderParticipants(pen, council, showSummary) {
   const moderator = m ? `<tr><td><b>사회자</b></td><td>${tool(m.agentId, m.modelOverride, m.effortOverride)}</td><td>회의 진행과 정리</td><td></td><td></td></tr>
 ` : "";
   if (!rows && !moderator) return "";
+  const chosen = lineup ? `<p>모델 조합 <b>${pen.plain(lineup.presetLabel)}</b> · 추론 강도 <b>${pen.plain(lineup.effortLabel)}</b> <span class="note">회의를 시작할 때 고른 값입니다. 자리마다 실제로 쓴 모델과 강도는 아래 표에 있습니다.</span></p>
+${renderLineupNotes(pen, lineup)}` : "";
   return `<section>
 <h2>참석자</h2>
-<div class="scroll"><table><thead><tr><th scope="col">이름</th><th scope="col">도구 · 모델</th><th scope="col">맡은 관점</th><th scope="col">상태</th><th scope="col">한 줄 총평</th></tr></thead><tbody>
+${chosen}<div class="scroll"><table><thead><tr><th scope="col">이름</th><th scope="col">도구 · 모델 · 추론 강도</th><th scope="col">맡은 관점</th><th scope="col">상태</th><th scope="col">한 줄 총평</th></tr></thead><tbody>
 ${moderator}${rows}</tbody></table></div>
 </section>
 `;
@@ -2775,7 +3069,8 @@ ${head}<title>${bare.plain(title)}</title>
 <header>
 <h1>${bare.plain(title)}</h1>
 <p class="lead"><b>${escapeHtml(label(COUNCIL_KIND_LABEL, council.kind))}</b> — ${escapeHtml(label(COUNCIL_KIND_HINT, council.kind))}</p>
-${renderSteps(council, stepView(council, past ? opts.upTo : void 0))}<div class="status ${status.tone}"><b>${escapeHtml(status.title)}</b><p>${bare.rich(status.detail)}</p></div>
+${lineupLine(council) ? `<p class="note">${bare.plain(lineupLine(council))}</p>
+` : ""}${renderSteps(council, stepView(council, past ? opts.upTo : void 0))}<div class="status ${status.tone}"><b>${escapeHtml(status.title)}</b><p>${bare.rich(status.detail)}</p></div>
 ${refresh ? `<p class="note">진행 중 — ${refresh}초마다 새로고침</p>
 ` : ""}${caps === FULL ? "" : '<p class="note">내용이 너무 길어 원래 의견 전문 등 일부를 줄였습니다. 전체 내용은 단독 보고서 파일에서 볼 수 있습니다.</p>\n'}</header>
 <main>
@@ -2823,7 +3118,9 @@ ${lines.join("\n")}`);
   out.push(
     [
       `- 종류: ${label(COUNCIL_KIND_LABEL, council.kind)}`,
-      `- 상태: ${label(COUNCIL_PHASE_LABEL, council.phase)} — ${md(status.title)}. ${md(status.detail)}`
+      `- 상태: ${label(COUNCIL_PHASE_LABEL, council.phase)} — ${md(status.title)}. ${md(status.detail)}`,
+      ...lineupLine(council) ? [`- 모델: ${md(lineupLine(council))}`] : [],
+      ...list(council.lineup?.notes).map((note) => `- 알림: ${md(note)}`)
     ].join("\n")
   );
   const latest = [
@@ -3004,8 +3301,8 @@ var SessionEventBus = class {
 var eventBus = new SessionEventBus();
 
 // server/engine/councilFiles.ts
-import fs7 from "node:fs/promises";
-import path7 from "node:path";
+import fs8 from "node:fs/promises";
+import path8 from "node:path";
 var CHECKPOINT_FILE = {
   plan: "1-plan.html",
   midpoint: "2-midpoint.html",
@@ -3016,15 +3313,15 @@ function councilPaths(projectPath, sessionId) {
   const dir = getSessionDir(projectPath, sessionId);
   return {
     dir,
-    councilJson: path7.join(dir, "council.json"),
-    markdown: path7.join(dir, "COUNCIL.md"),
-    report: path7.join(dir, "report.html"),
-    checkpoint: (key) => path7.join(dir, "checkpoints", CHECKPOINT_FILE[key]),
+    councilJson: path8.join(dir, "council.json"),
+    markdown: path8.join(dir, "COUNCIL.md"),
+    report: path8.join(dir, "report.html"),
+    checkpoint: (key) => path8.join(dir, "checkpoints", CHECKPOINT_FILE[key]),
     /** 같은 시점을 대화 화면(Orca)에 끼워 넣는 모양으로 그린 사본. */
-    checkpointEmbed: (key) => path7.join(dir, "checkpoints", CHECKPOINT_FILE[key].replace(/\.html$/, ".embed.html")),
-    lock: path7.join(dir, "run.lock"),
-    abortFlag: path7.join(dir, "abort.flag"),
-    runLog: path7.join(dir, "run.log")
+    checkpointEmbed: (key) => path8.join(dir, "checkpoints", CHECKPOINT_FILE[key].replace(/\.html$/, ".embed.html")),
+    lock: path8.join(dir, "run.lock"),
+    abortFlag: path8.join(dir, "abort.flag"),
+    runLog: path8.join(dir, "run.log")
   };
 }
 function toReportInput(session) {
@@ -3049,9 +3346,9 @@ async function writeCouncilArtifacts(session, checkpoint) {
   const input = toReportInput(session);
   if (!input) return;
   const paths = councilPaths(session.projectPath, session.id);
-  await fs7.mkdir(paths.dir, { recursive: true });
+  await fs8.mkdir(paths.dir, { recursive: true });
   if (checkpoint) {
-    await fs7.mkdir(path7.dirname(paths.checkpoint(checkpoint)), { recursive: true });
+    await fs8.mkdir(path8.dirname(paths.checkpoint(checkpoint)), { recursive: true });
     await writeFileAtomic(
       paths.checkpoint(checkpoint),
       renderCouncilReport(input, { variant: "standalone", upTo: checkpoint })
@@ -3087,7 +3384,7 @@ async function readCouncilFile(projectPath, sessionId) {
   const file = councilPaths(projectPath, sessionId).councilJson;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      const parsed = JSON.parse(await fs7.readFile(file, "utf8"));
+      const parsed = JSON.parse(await fs8.readFile(file, "utf8"));
       if (parsed && typeof parsed === "object" && parsed.council) return parsed;
       return null;
     } catch (err) {
@@ -3110,7 +3407,7 @@ function isProcessAlive(pid) {
 async function readLock(lockPath) {
   for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
-      const parsed = JSON.parse(await fs7.readFile(lockPath, "utf8"));
+      const parsed = JSON.parse(await fs8.readFile(lockPath, "utf8"));
       if (typeof parsed?.pid === "number") return parsed;
     } catch (err) {
       if (err.code === "ENOENT") return null;
@@ -3129,14 +3426,16 @@ async function isRunningElsewhere(projectPath, sessionId) {
 }
 var CouncilBusyError = class extends Error {
 };
+var CouncilInputError = class extends Error {
+};
 async function holdRunLock(projectPath, sessionId, onAbortRequested) {
   const paths = councilPaths(projectPath, sessionId);
-  await fs7.mkdir(paths.dir, { recursive: true });
+  await fs8.mkdir(paths.dir, { recursive: true });
   const startedAt = (/* @__PURE__ */ new Date()).toISOString();
   const body = () => JSON.stringify({ pid: process.pid, startedAt, heartbeatAt: (/* @__PURE__ */ new Date()).toISOString() });
   for (let attempt = 0; ; attempt += 1) {
     try {
-      await fs7.writeFile(paths.lock, body(), { encoding: "utf8", flag: "wx" });
+      await fs8.writeFile(paths.lock, body(), { encoding: "utf8", flag: "wx" });
       break;
     } catch (err) {
       if (err.code !== "EEXIST" || attempt >= 2) throw err;
@@ -3144,17 +3443,17 @@ async function holdRunLock(projectPath, sessionId, onAbortRequested) {
       if (existing && existing.pid !== process.pid && isLive(existing)) {
         throw new CouncilBusyError("다른 곳에서 이 회의가 이미 진행 중입니다.");
       }
-      await fs7.rm(paths.lock, { force: true });
+      await fs8.rm(paths.lock, { force: true });
     }
   }
-  await fs7.rm(paths.abortFlag, { force: true }).catch(() => {
+  await fs8.rm(paths.abortFlag, { force: true }).catch(() => {
   });
   const timer = setInterval(() => {
     void (async () => {
       try {
-        await fs7.writeFile(paths.lock, body(), "utf8");
-        await fs7.access(paths.abortFlag);
-        await fs7.rm(paths.abortFlag, { force: true });
+        await fs8.writeFile(paths.lock, body(), "utf8");
+        await fs8.access(paths.abortFlag);
+        await fs8.rm(paths.abortFlag, { force: true });
         onAbortRequested();
       } catch {
       }
@@ -3165,15 +3464,15 @@ async function holdRunLock(projectPath, sessionId, onAbortRequested) {
     clearInterval(timer);
     const current = await readLock(paths.lock);
     if (!current || current.pid === process.pid) {
-      await fs7.rm(paths.lock, { force: true }).catch(() => {
+      await fs8.rm(paths.lock, { force: true }).catch(() => {
       });
     }
   };
 }
 async function requestAbortElsewhere(projectPath, sessionId) {
   const paths = councilPaths(projectPath, sessionId);
-  await fs7.mkdir(paths.dir, { recursive: true });
-  await fs7.writeFile(paths.abortFlag, (/* @__PURE__ */ new Date()).toISOString(), "utf8");
+  await fs8.mkdir(paths.dir, { recursive: true });
+  await fs8.writeFile(paths.abortFlag, (/* @__PURE__ */ new Date()).toISOString(), "utf8");
 }
 
 // server/engine/councilPrompts.ts
@@ -3728,6 +4027,283 @@ function buildRepairPrompt(previousText, schema) {
     ].join("\n"),
     schema
   };
+}
+
+// server/engine/councilLineup.ts
+var LINEUP_REQUIRED_MESSAGE = "모델 조합과 추론 강도를 정해야 회의를 시작할 수 있습니다. 회의마다 사용자가 직접 고릅니다.";
+var DEFAULT_WORD = "default";
+var EFFORT_IN_MODEL_NAME2 = /-(low|medium|high|xhigh|max)$/i;
+var LEVELS = COUNCIL_EFFORT_LEVELS;
+function isLevel(value) {
+  return LEVELS.includes(value);
+}
+function seatKeys(plan) {
+  return [...new Set(plan.participants), "moderator"];
+}
+function seatName(key, plan) {
+  return key === "moderator" ? `사회자(${COUNCIL_AGENT_LABEL[plan.moderator]})` : COUNCIL_AGENT_LABEL[key];
+}
+function configuredSeat(config, plan, key) {
+  if (key !== "moderator") {
+    const agent2 = config.agents[key];
+    return { model: agent2?.model?.trim() ?? "", effort: agent2?.effort?.trim() ?? "" };
+  }
+  const defaults = mergeCouncilDefaults(config.council);
+  const agent = config.agents[plan.moderator];
+  const own = plan.moderator === defaults.moderatorAgent;
+  return {
+    model: own && defaults.moderatorModel?.trim() || agent?.model?.trim() || "",
+    effort: own && defaults.moderatorEffort?.trim() || agent?.effort?.trim() || ""
+  };
+}
+function nearestEffort(want, allowed) {
+  const usable = LEVELS.filter((level) => allowed.includes(level));
+  if (usable.length === 0) return want;
+  const wantIndex = LEVELS.includes(want) ? LEVELS.indexOf(want) : LEVELS.length;
+  const lower = usable.filter((level) => LEVELS.indexOf(level) <= wantIndex);
+  return lower.length > 0 ? lower[lower.length - 1] : usable[0];
+}
+function agyBase(model) {
+  const match = model.match(EFFORT_IN_MODEL_NAME2);
+  return match ? { base: model.slice(0, -match[0].length), embedded: match[1].toLowerCase() } : { base: model, embedded: "" };
+}
+var unknownModelNote = (name, model) => `${name}: "${model}"은 이 컴퓨터에서 읽은 모델 목록에 없는 이름입니다. 이름이 틀렸다면 이 자리는 회의에서 실패합니다.`;
+function fitSeat(agentId, name, model, effort, options) {
+  const notes = [];
+  const known = options.find((option) => option.id === model);
+  const looksValid = agentId === "claude" && /^claude-/.test(model);
+  if (model && options.length > 0 && !known && !looksValid) notes.push(unknownModelNote(name, model));
+  const allowed = known?.efforts ?? [];
+  if (effort && allowed.length > 0 && !allowed.includes(effort)) {
+    const fitted = nearestEffort(effort, allowed);
+    notes.push(`${name}: ${model} 모델은 ${effort} 강도를 받지 않아 가장 가까운 ${fitted} 강도를 씁니다.`);
+    return { seat: { model, effort: fitted }, notes };
+  }
+  return { seat: { model, effort }, notes };
+}
+function fitAgySeat(name, model, effort, options) {
+  const notes = [];
+  if (!model) return { seat: { model: "", effort }, notes };
+  const ids = new Set(options.map((option) => option.id));
+  const { base, embedded } = agyBase(model);
+  const variants = LEVELS.filter((level) => ids.has(`${base}-${level}`));
+  if (variants.length === 0) {
+    if (ids.size > 0 && !ids.has(model)) notes.push(unknownModelNote(name, model));
+    if (ids.size === 0 && embedded && effort && effort !== embedded) {
+      notes.push(`${name}: AGY의 모델 목록을 읽지 못해 ${model} 을 그대로 씁니다. 고른 ${effort} 강도는 적용하지 못했습니다.`);
+    }
+    return { seat: { model, effort: embedded || effort }, notes };
+  }
+  const want = effort || embedded || (variants.includes("medium") ? "medium" : variants[0]);
+  const picked = variants.includes(want) ? want : nearestEffort(want, variants);
+  if (picked !== want) notes.push(`${name}: ${base} 모델에는 ${want} 강도가 없어 가장 가까운 ${picked} 강도를 씁니다.`);
+  return { seat: { model: `${base}-${picked}`, effort: picked }, notes };
+}
+function resolveLineup(input) {
+  const { plan, config, catalog } = input;
+  const presets = mergeCouncilDefaults(config.council).lineups;
+  const presetId = (input.choice?.preset ?? "").trim().toLowerCase();
+  const effortId = (input.choice?.effort ?? "").trim().toLowerCase();
+  if (!presetId || !effortId) throw new CouncilInputError(LINEUP_REQUIRED_MESSAGE);
+  const preset = presets.find((item) => item.id === presetId);
+  if (presetId !== COUNCIL_LINEUP_CONFIG && presetId !== COUNCIL_LINEUP_CUSTOM && !preset) {
+    const names = [COUNCIL_LINEUP_CONFIG, ...presets.map((item) => item.id), COUNCIL_LINEUP_CUSTOM].join(", ");
+    throw new CouncilInputError(`모델 조합을 찾지 못했습니다: ${input.choice.preset}. 고를 수 있는 이름: ${names}`);
+  }
+  if (effortId !== COUNCIL_LINEUP_CONFIG && !isLevel(effortId)) {
+    throw new CouncilInputError(
+      `알 수 없는 추론 강도입니다: ${input.choice.effort}. 고를 수 있는 값: ${[...LEVELS, COUNCIL_LINEUP_CONFIG].join(", ")}`
+    );
+  }
+  const keys = seatKeys(plan);
+  const overrides = input.choice.seats ?? {};
+  for (const key of Object.keys(overrides)) {
+    if (!keys.includes(key)) {
+      throw new CouncilInputError(`"${key}" 자리는 이 회의에 없습니다. 이 회의의 자리: ${keys.join(", ")}`);
+    }
+  }
+  const presetLabel = presetId === COUNCIL_LINEUP_CONFIG ? COUNCIL_LINEUP_CONFIG_LABEL : preset ? preset.label : COUNCIL_LINEUP_CUSTOM_LABEL;
+  const notes = [];
+  const missing = [];
+  const seats = /* @__PURE__ */ new Map();
+  for (const key of keys) {
+    const agentId = key === "moderator" ? plan.moderator : key;
+    const name = seatName(key, plan);
+    const configured = configuredSeat(config, plan, key);
+    const override = overrides[key];
+    const options = catalog[agentId] ?? [];
+    let model;
+    const overrideModel = override?.model?.trim();
+    if (overrideModel) {
+      const word = overrideModel.toLowerCase();
+      model = word === DEFAULT_WORD ? "" : word === COUNCIL_LINEUP_CONFIG ? configured.model : overrideModel;
+    } else if (!preset) {
+      if (presetId === COUNCIL_LINEUP_CUSTOM) {
+        missing.push(key);
+        continue;
+      }
+      model = configured.model;
+    } else {
+      const own = key === "moderator" ? preset.moderatorModel?.trim() : void 0;
+      const fromPreset = own || preset.models[agentId]?.trim();
+      if (fromPreset) {
+        model = fromPreset.toLowerCase() === DEFAULT_WORD ? "" : fromPreset;
+      } else {
+        model = configured.model;
+        notes.push(`${name}: "${presetLabel}" 조합에 이 도구의 모델이 정해져 있지 않아 설정값(${model || "기본 모델"})을 씁니다.`);
+      }
+    }
+    let effort;
+    const overrideEffort = override?.effort?.trim().toLowerCase();
+    if (overrideEffort) {
+      effort = overrideEffort === DEFAULT_WORD ? "" : overrideEffort === COUNCIL_LINEUP_CONFIG ? configured.effort : overrideEffort;
+      const allowed = options.find((option) => option.id === model)?.efforts ?? [];
+      if (effort && !isLevel(effort) && !allowed.includes(effort)) {
+        throw new CouncilInputError(`알 수 없는 추론 강도입니다: ${name} 자리의 ${override?.effort}. 고를 수 있는 값: ${LEVELS.join(", ")}`);
+      }
+    } else {
+      effort = effortId === COUNCIL_LINEUP_CONFIG ? configured.effort : effortId;
+    }
+    const fitted = agentId === "agy" ? fitAgySeat(name, model, effort, options) : fitSeat(agentId, name, model, effort, options);
+    seats.set(key, fitted.seat);
+    notes.push(...fitted.notes);
+  }
+  if (missing.length > 0) {
+    throw new CouncilInputError(
+      `자리마다 직접 고를 때는 모든 자리의 모델이 필요합니다. 빠진 자리: ${missing.map((key) => `${key}(${seatName(key, plan)})`).join(", ")}`
+    );
+  }
+  const agents = {};
+  for (const key of keys) {
+    const seat = seats.get(key);
+    if (key !== "moderator" && seat) agents[key] = seat;
+  }
+  return {
+    preset: presetId,
+    presetLabel,
+    effort: effortId,
+    effortLabel: isLevel(effortId) ? COUNCIL_EFFORT_LABEL[effortId] : COUNCIL_LINEUP_CONFIG_LABEL,
+    agents,
+    moderator: seats.get("moderator"),
+    notes
+  };
+}
+async function loadLineupCatalog(plan, choice) {
+  const untouched = choice && choice.preset?.trim().toLowerCase() === COUNCIL_LINEUP_CONFIG && choice.effort?.trim().toLowerCase() === COUNCIL_LINEUP_CONFIG && Object.keys(choice.seats ?? {}).length === 0;
+  if (untouched) return { claude: [], agy: [], codex: [] };
+  return listAgentModels([.../* @__PURE__ */ new Set([...plan.participants, plan.moderator])]);
+}
+async function resolveLineupChoice(input) {
+  return resolveLineup({ ...input, catalog: await loadLineupCatalog(input.plan, input.choice) });
+}
+function modelChoices(agentId, options) {
+  const first = { id: DEFAULT_WORD, label: "그 도구의 기본 모델", efforts: [] };
+  if (agentId !== "agy") {
+    return [first, ...options.map((option) => ({ id: option.id, label: option.label, efforts: option.efforts ?? [] }))];
+  }
+  const families = /* @__PURE__ */ new Map();
+  for (const option of options) {
+    const { base, embedded } = agyBase(option.id);
+    const family = families.get(base) ?? { label: agyFamilyLabel(option.label, base), efforts: [] };
+    if (embedded) family.efforts.push(embedded);
+    families.set(base, family);
+  }
+  return [
+    first,
+    ...[...families].map(([id, family]) => ({
+      id,
+      label: family.label,
+      efforts: LEVELS.filter((level) => family.efforts.includes(level))
+    }))
+  ];
+}
+function agyFamilyLabel(label2, base) {
+  const human = label2.replace(/\s*\([^()]*\)\s*$/, "").replace(/\s*\((low|medium|high|xhigh|max)\)\s*$/i, "").trim();
+  return human && human !== base ? `${human} (${base})` : base;
+}
+function presetText(plan, modelOf) {
+  return seatKeys(plan).map((key) => {
+    const model = modelOf(key);
+    const shown = (key === "moderator" ? plan.moderator : key) === "agy" ? agyBase(model).base : model;
+    return `${seatName(key, plan)} ${shown || "기본 모델"}`;
+  }).join(" · ");
+}
+function describeLineupOptions(input) {
+  const { plan, config, catalog } = input;
+  const keys = seatKeys(plan);
+  const presets = mergeCouncilDefaults(config.council).lineups;
+  const models = {};
+  for (const agentId of /* @__PURE__ */ new Set([...plan.participants, plan.moderator])) {
+    models[agentId] = modelChoices(agentId, catalog[agentId] ?? []);
+  }
+  const configuredEfforts = keys.map((key) => `${seatName(key, plan)} ${configuredSeat(config, plan, key).effort || "기본 강도"}`).join(" · ");
+  return {
+    seats: keys.map((key) => ({ seat: key, agentId: key === "moderator" ? plan.moderator : key, name: seatName(key, plan) })),
+    presets: [
+      {
+        id: COUNCIL_LINEUP_CONFIG,
+        label: COUNCIL_LINEUP_CONFIG_LABEL,
+        description: "설정에 정해 둔 모델을 그대로 씁니다.",
+        text: presetText(plan, (key) => configuredSeat(config, plan, key).model)
+      },
+      ...presets.map((preset) => ({
+        id: preset.id,
+        label: preset.label,
+        description: preset.description ?? "",
+        text: presetText(plan, (key) => {
+          const agentId = key === "moderator" ? plan.moderator : key;
+          const own = key === "moderator" ? preset.moderatorModel?.trim() : void 0;
+          const model = own || preset.models[agentId]?.trim();
+          if (!model) return configuredSeat(config, plan, key).model;
+          return model.toLowerCase() === DEFAULT_WORD ? "" : model;
+        })
+      })),
+      {
+        id: COUNCIL_LINEUP_CUSTOM,
+        label: COUNCIL_LINEUP_CUSTOM_LABEL,
+        description: "참석자와 사회자마다 모델을 따로 고릅니다.",
+        text: ""
+      }
+    ],
+    efforts: [
+      ...COUNCIL_EFFORT_LEVELS.map((level) => ({
+        id: level,
+        label: COUNCIL_EFFORT_LABEL[level],
+        description: COUNCIL_EFFORT_HINT[level],
+        primary: level !== "max"
+      })),
+      {
+        id: COUNCIL_LINEUP_CONFIG,
+        label: COUNCIL_LINEUP_CONFIG_LABEL,
+        description: `설정에 정해 둔 강도를 그대로 씁니다(${configuredEfforts}).`,
+        primary: false
+      }
+    ],
+    models
+  };
+}
+function summaryOf(lineup, seats) {
+  return {
+    preset: lineup.preset,
+    presetLabel: lineup.presetLabel,
+    effort: lineup.effort,
+    effortLabel: lineup.effortLabel,
+    seats,
+    text: `모델 조합 ${lineup.presetLabel} · 추론 강도 ${lineup.effortLabel} — ${seats.map((seat) => `${seat.name} ${seat.text}`).join(" / ")}`,
+    notes: lineup.notes ?? []
+  };
+}
+function summarizeLineup(lineup, plan) {
+  return summaryOf(
+    lineup,
+    seatKeys(plan).map((key) => ({
+      name: seatName(key, plan),
+      text: councilSeatText(key === "moderator" ? lineup.moderator : lineup.agents[key])
+    }))
+  );
+}
+function summarizeCouncilLineup(council) {
+  return council.lineup ? summaryOf(council.lineup, councilLineupSeats(council)) : void 0;
 }
 
 // server/engine/councilRules.ts
@@ -4669,8 +5245,8 @@ function buildTasksExport(params) {
 }
 
 // server/engine/store.ts
-import fs8 from "node:fs/promises";
-import path8 from "node:path";
+import fs9 from "node:fs/promises";
+import path9 from "node:path";
 var liveSessions = /* @__PURE__ */ new Map();
 var syncedMtime = /* @__PURE__ */ new Map();
 function makeKey(projectPath, sessionId) {
@@ -4678,7 +5254,7 @@ function makeKey(projectPath, sessionId) {
 }
 async function readMtime(projectPath, sessionId) {
   try {
-    const stat = await fs8.stat(path8.join(getSessionDir(projectPath, sessionId), "session.json"));
+    const stat = await fs9.stat(path9.join(getSessionDir(projectPath, sessionId), "session.json"));
     return stat.mtimeMs;
   } catch {
     return null;
@@ -4728,8 +5304,6 @@ async function persistLiveSession(session) {
 }
 
 // server/engine/council.ts
-var CouncilInputError = class extends Error {
-};
 var CouncilAbortError = class extends Error {
   constructor() {
     super("회의가 중단되었습니다.");
@@ -4807,10 +5381,11 @@ function formatSeconds(sec) {
 async function runOnce(ctx, spec, pair, toolPolicy, timeoutSec) {
   ctx.throwIfAborted();
   const base = ctx.config.agents[spec.agentId];
+  const exact = Boolean(ctx.council.lineup);
   const agentConfig = {
     ...base,
-    model: spec.modelOverride?.trim() || base.model,
-    effort: spec.effortOverride?.trim() || base.effort
+    model: exact && spec.modelOverride !== void 0 ? spec.modelOverride.trim() : spec.modelOverride?.trim() || base.model,
+    effort: exact && spec.effortOverride !== void 0 ? spec.effortOverride.trim() : spec.effortOverride?.trim() || base.effort
   };
   const local = new AbortController();
   let timedOut = false;
@@ -4884,11 +5459,16 @@ async function callStructured(ctx, spec) {
 async function callModerator(ctx, step, makePair, toolPolicy) {
   const { council, config } = ctx;
   const primary = council.moderator;
-  const backup = ALL_AGENTS.find((id) => id !== primary.agentId && config.agents[id]?.enabled);
   const candidates = [
-    { agentId: primary.agentId, model: primary.modelOverride, effort: primary.effortOverride },
-    ...backup ? [{ agentId: backup }] : []
+    { agentId: primary.agentId, model: primary.modelOverride, effort: primary.effortOverride }
   ];
+  if (council.lineup) {
+    const backup = council.participants.find((p) => p.agentId !== primary.agentId);
+    if (backup) candidates.push({ agentId: backup.agentId, model: backup.modelOverride, effort: backup.effortOverride });
+  } else {
+    const backup = ALL_AGENTS.find((id) => id !== primary.agentId && config.agents[id]?.enabled);
+    if (backup) candidates.push({ agentId: backup });
+  }
   for (const [index, candidate] of candidates.entries()) {
     ctx.throwIfAborted();
     try {
@@ -4903,8 +5483,9 @@ async function callModerator(ctx, step, makePair, toolPolicy) {
         timeoutSec: council.limits.moderatorTimeoutSec
       });
       if (index > 0) {
-        council.moderator = { agentId: candidate.agentId };
-        ctx.log("warn", `남은 회의의 사회는 ${COUNCIL_AGENT_LABEL[candidate.agentId]}가 맡습니다.`);
+        council.moderator = council.lineup ? { agentId: candidate.agentId, modelOverride: candidate.model, effortOverride: candidate.effort } : { agentId: candidate.agentId };
+        const seat = council.lineup ? `(${councilSeatText({ model: candidate.model, effort: candidate.effort })})` : "";
+        ctx.log("warn", `남은 회의의 사회는 ${COUNCIL_AGENT_LABEL[candidate.agentId]}${seat}가 맡습니다.`);
       }
       return raw;
     } catch (err) {
@@ -5002,7 +5583,7 @@ async function runReviewPhase(ctx) {
   resetForReview(council);
   const paths = councilPaths(session.projectPath, session.id);
   await Promise.all(
-    ["midpoint", "final"].map((key) => fs9.rm(paths.checkpoint(key), { force: true }).catch(() => {
+    ["midpoint", "final"].map((key) => fs10.rm(paths.checkpoint(key), { force: true }).catch(() => {
     }))
   );
   ctx.log("info", `참석자 ${council.participants.length}명이 각자 ${council.kind === "review" ? "검토를" : "제안을"} 시작합니다.`);
@@ -5374,8 +5955,8 @@ async function requireUsableAgent(config, agentId, role) {
 async function isInstalled(agentId) {
   return Boolean(await findBinary(getAdapter(agentId).binaryName));
 }
-async function buildParticipants(config, kind, params) {
-  const chosen = params.participants && params.participants.length > 0 ? params.participants : params.participantAgentIds && params.participantAgentIds.length > 0 ? params.participantAgentIds.map((agentId) => ({ agentId })) : null;
+async function chooseParticipants(config, request) {
+  const chosen = request.participants && request.participants.length > 0 ? request.participants : request.participantAgentIds && request.participantAgentIds.length > 0 ? request.participantAgentIds.map((agentId) => ({ agentId })) : null;
   let specs;
   if (chosen) {
     specs = chosen;
@@ -5394,6 +5975,57 @@ async function buildParticipants(config, kind, params) {
     throw new CouncilInputError(`참석자는 ${MAX_PARTICIPANTS}명까지 고를 수 있습니다.`);
   }
   for (const spec of specs) await requireUsableAgent(config, spec.agentId, "참석자");
+  return specs;
+}
+async function chooseModerator(config, request, specs) {
+  if (request.moderatorAgentId) {
+    await requireUsableAgent(config, request.moderatorAgentId, "사회자");
+    return request.moderatorAgentId;
+  }
+  const preferred = mergeCouncilDefaults(config.council).moderatorAgent;
+  if (!config.agents[preferred]?.enabled || !await isInstalled(preferred)) return specs[0].agentId;
+  return preferred;
+}
+async function planCouncilSeats(request = {}) {
+  const config = await loadConfig();
+  const specs = await chooseParticipants(config, request);
+  return {
+    participants: specs.map((spec) => spec.agentId),
+    moderator: await chooseModerator(config, request, specs)
+  };
+}
+function cleanSeat(seat) {
+  if (!seat || typeof seat !== "object") return null;
+  return {
+    model: typeof seat.model === "string" ? seat.model.trim() : "",
+    effort: typeof seat.effort === "string" ? seat.effort.trim() : ""
+  };
+}
+function checkLineup(lineup, specs, moderatorId) {
+  if (!lineup || typeof lineup !== "object") throw new CouncilInputError(LINEUP_REQUIRED_MESSAGE);
+  const agents = {};
+  for (const agentId of new Set(specs.map((spec) => spec.agentId))) {
+    const seat = cleanSeat(lineup.agents?.[agentId]);
+    if (!seat) {
+      throw new CouncilInputError(`${COUNCIL_AGENT_LABEL[agentId]}에 쓸 모델과 추론 강도가 정해지지 않았습니다.`);
+    }
+    agents[agentId] = seat;
+  }
+  const moderator = cleanSeat(lineup.moderator);
+  if (!moderator) {
+    throw new CouncilInputError(`사회자(${COUNCIL_AGENT_LABEL[moderatorId]})에 쓸 모델과 추론 강도가 정해지지 않았습니다.`);
+  }
+  return {
+    preset: cleanText(lineup.preset, 40) || COUNCIL_LINEUP_CUSTOM,
+    presetLabel: cleanText(lineup.presetLabel, 60) || cleanText(lineup.preset, 40) || COUNCIL_LINEUP_CUSTOM_LABEL,
+    effort: cleanText(lineup.effort, 40) || COUNCIL_LINEUP_CUSTOM,
+    effortLabel: cleanText(lineup.effortLabel, 60) || cleanText(lineup.effort, 40) || COUNCIL_LINEUP_CUSTOM_LABEL,
+    agents,
+    moderator,
+    notes: (Array.isArray(lineup.notes) ? lineup.notes : []).map((note) => cleanText(note, 300)).filter(Boolean).slice(0, 12)
+  };
+}
+function seatParticipants(kind, specs, lineup) {
   const total = /* @__PURE__ */ new Map();
   for (const spec of specs) total.set(spec.agentId, (total.get(spec.agentId) ?? 0) + 1);
   const seen = /* @__PURE__ */ new Map();
@@ -5408,8 +6040,8 @@ async function buildParticipants(config, kind, params) {
       // 같은 도구를 두 번 부른 경우에만 번호를 붙여 구분한다.
       label: (total.get(spec.agentId) ?? 1) > 1 ? `${base} ${nth}` : base,
       lens: cleanText(spec.lens, 200) || lenses[index % lenses.length],
-      modelOverride: spec.model?.trim() || void 0,
-      effortOverride: spec.effort?.trim() || void 0,
+      modelOverride: lineup.agents[spec.agentId]?.model ?? "",
+      effortOverride: lineup.agents[spec.agentId]?.effort ?? "",
       status: "pending"
     };
   });
@@ -5424,27 +6056,24 @@ async function startCouncil(params) {
   if (!session.agenda.trim()) {
     throw new CouncilInputError("안건을 먼저 입력해 주세요.");
   }
+  if (!params.lineup) throw new CouncilInputError(LINEUP_REQUIRED_MESSAGE);
   const defaults = mergeCouncilDefaults(config.council);
-  const participants = await buildParticipants(config, params.kind, params);
-  let moderatorId = params.moderatorAgentId ?? defaults.moderatorAgent;
-  if (params.moderatorAgentId) {
-    await requireUsableAgent(config, moderatorId, "사회자");
-  } else if (!config.agents[moderatorId]?.enabled || !await isInstalled(moderatorId)) {
-    moderatorId = participants[0].agentId;
-  }
-  const usingDefaultModerator = !params.moderatorAgentId && moderatorId === defaults.moderatorAgent;
+  const specs = await chooseParticipants(config, params);
+  const moderatorId = await chooseModerator(config, params, specs);
+  const lineup = checkLineup(params.lineup, specs, moderatorId);
   const council = {
     version: 1,
     kind: params.kind,
     phase: "briefing",
     moderator: {
       agentId: moderatorId,
-      modelOverride: params.moderatorModel?.trim() || (usingDefaultModerator ? defaults.moderatorModel : void 0) || void 0,
-      effortOverride: params.moderatorEffort?.trim() || (usingDefaultModerator ? defaults.moderatorEffort : void 0) || void 0
+      modelOverride: lineup.moderator.model,
+      effortOverride: lineup.moderator.effort
     },
-    participants,
+    participants: seatParticipants(params.kind, specs, lineup),
     limits: resolveLimits(config, params.limits),
     autoApproveBrief: params.autoApproveBrief ?? defaults.autoApproveBrief,
+    lineup,
     findings: [],
     participantSummaries: {},
     issues: [],
@@ -5456,11 +6085,13 @@ async function startCouncil(params) {
     session,
     council,
     config,
-    () => {
+    (ctx) => {
       session.council = council;
+      ctx.log("info", `모델 조합 ${lineup.presetLabel} · 추론 강도 ${lineup.effortLabel} — ${councilLineupText(council)}`);
+      for (const note of lineup.notes) ctx.log("warn", note);
     },
     async (ctx) => {
-      await fs9.rm(path9.join(getSessionDir(session.projectPath, session.id), "checkpoints"), { recursive: true, force: true }).catch(() => {
+      await fs10.rm(path10.join(getSessionDir(session.projectPath, session.id), "checkpoints"), { recursive: true, force: true }).catch(() => {
       });
       const written = await runBriefPhase(ctx);
       if (!council.autoApproveBrief || !written) {
@@ -5544,10 +6175,10 @@ async function exportCouncilTasks(params) {
   const dir = getSessionDir(session.projectPath, session.id);
   const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
   if (session.tasksMarkdown.trim() && session.tasksMarkdown !== exported.tasksMarkdown) {
-    await fs9.writeFile(path9.join(dir, `TASKS.before-${stamp}.md`), session.tasksMarkdown, "utf8");
+    await fs10.writeFile(path10.join(dir, `TASKS.before-${stamp}.md`), session.tasksMarkdown, "utf8");
   }
   if (session.specMarkdown.trim() && session.specMarkdown !== exported.specMarkdown) {
-    await fs9.writeFile(path9.join(dir, `SPEC.before-${stamp}.md`), session.specMarkdown, "utf8");
+    await fs10.writeFile(path10.join(dir, `SPEC.before-${stamp}.md`), session.specMarkdown, "utf8");
   }
   session.specMarkdown = exported.specMarkdown;
   session.tasksMarkdown = exported.tasksMarkdown;
@@ -5593,7 +6224,7 @@ async function renderCouncilReportHtml(params) {
   if (!input) throw new CouncilInputError("이 세션에는 진행한 회의가 없습니다.");
   const variant = params.variant === "embed" ? "embed" : "standalone";
   if (variant === "embed" && params.upTo) {
-    const saved = await fs9.readFile(councilPaths(session.projectPath, session.id).checkpointEmbed(params.upTo), "utf8").catch(() => null);
+    const saved = await fs10.readFile(councilPaths(session.projectPath, session.id).checkpointEmbed(params.upTo), "utf8").catch(() => null);
     if (saved) return saved;
   }
   return renderCouncilReport(input, {
@@ -5604,8 +6235,8 @@ async function renderCouncilReportHtml(params) {
 }
 
 // server/engine/sessions.ts
-import fs10 from "node:fs/promises";
-import path10 from "node:path";
+import fs11 from "node:fs/promises";
+import path11 from "node:path";
 
 // server/engine/relay.ts
 import crypto5 from "node:crypto";
@@ -5758,26 +6389,26 @@ async function createSession(params) {
   return session;
 }
 async function exists(target) {
-  return fs10.access(target).then(
+  return fs11.access(target).then(
     () => true,
     () => false
   );
 }
 async function resolvePinnedFiles(projectPath, files, baseDir = process.cwd()) {
-  const root = path10.resolve(projectPath);
+  const root = path11.resolve(projectPath);
   const pinned = [];
   const rejected = [];
   for (const file of files) {
     const raw = file.trim();
     if (!raw) continue;
-    const candidates = path10.isAbsolute(raw) ? [raw] : [path10.resolve(root, raw), path10.resolve(baseDir, raw)];
+    const candidates = path11.isAbsolute(raw) ? [raw] : [path11.resolve(root, raw), path11.resolve(baseDir, raw)];
     let found = null;
     let anyInside = false;
     for (const abs of candidates) {
-      const rel = path10.relative(root, abs);
-      if (!rel || rel.startsWith("..") || path10.isAbsolute(rel)) continue;
+      const rel = path11.relative(root, abs);
+      if (!rel || rel.startsWith("..") || path11.isAbsolute(rel)) continue;
       anyInside = true;
-      const stat = await fs10.stat(abs).catch(() => null);
+      const stat = await fs11.stat(abs).catch(() => null);
       if (stat?.isFile()) {
         found = toPosix(rel);
         break;
@@ -5802,10 +6433,19 @@ var CHECKPOINTS = ["plan", "midpoint", "final"];
 var EMBED_MAX_BYTES = 500 * 1024;
 var UsageError = class extends Error {
 };
+var LineupRequiredError = class extends UsageError {
+  constructor(message, missing) {
+    super(message);
+    this.missing = missing;
+  }
+  missing;
+};
 var HELP = `AICouncil 명령줄 도구 — 사회자가 진행하는 회의를 터미널 · Orca에서 돌립니다.
 
 사용법
-  aicouncil council start --kind review|discuss (--agenda "<안건>" | --agenda-file <파일>) [선택 항목]
+  aicouncil council lineup   [--lineup <조합> --effort <강도>] [--participants <목록>] [--moderator <도구>]
+  aicouncil council start --kind review|discuss (--agenda "<안건>" | --agenda-file <파일>)
+                          --lineup <조합> --effort <강도> [선택 항목]
   aicouncil council continue --session <id> [--note "<메모>" | --note-file <파일>] [--brief-file <json 파일>]
   aicouncil council revise   --session <id> (--note "<목적서 수정 요청>" | --note-file <파일>)
   aicouncil council wait     --session <id> [--until brief|midpoint|done] [--timeout-sec 480]
@@ -5822,6 +6462,7 @@ var HELP = `AICouncil 명령줄 도구 — 사회자가 진행하는 회의를 �
   discuss  자유 회의 — 질문에 대한 제안을 모으고 갈리는 지점을 정리합니다.
 
 진행 순서
+  lineup → 고를 수 있는 모델 조합과 추론 강도를 봅니다. 회의마다 사용자가 이 둘을 정해야 시작할 수 있습니다.
   start  → 사회자가 목적서(이번 회의에서 다룰 것 · 다루지 않을 것)를 씁니다.
   (확인) → 목적서를 보고 continue(승인) 또는 revise(다시 쓰기)를 고릅니다. --auto-approve면 건너뜁니다.
   이후   → 각자 검토 → 쟁점 정리(중간 요약) → 짧은 문답 → 결론까지 한 번에 진행합니다.
@@ -5838,6 +6479,14 @@ show 선택 항목
   --part <이름>              확인 지점 하나에서 사용자에게 전할 내용만 JSON으로 냅니다(참석자는 이름으로 적습니다).
                              brief 목적서 · midpoint 중간 요약과 쟁점 제목 · final 결론
   --ascii                    (--part와 함께) 한글을 \\uXXXX로 적습니다. 터미널에서 한글이 깨질 때 씁니다.
+
+start 필수 항목 — 회의마다 사용자가 고릅니다. 하나라도 없으면 회의를 시작하지 않습니다.
+  --lineup <조합>            모델 조합. config(설정값 그대로) · 설정에 저장한 조합의 이름(light · deep …) · custom(자리마다 직접)
+  --effort <강도>            추론 강도. low | medium | high | xhigh | max | config(설정값 그대로)
+  --seat <자리>=<모델>[@<강도>]
+                             한 자리만 따로 정합니다(여러 번 쓸 수 있음). 자리: claude | agy | codex | moderator
+                             모델에 default 를 적으면 그 도구의 기본 모델입니다. --lineup custom 이면 모든 자리에 필요합니다.
+  고를 수 있는 조합과 모델은 council lineup 으로 봅니다. lineup 에 --lineup · --effort 를 붙이면 시작하지 않고 결과만 미리 봅니다.
 
 start 선택 항목
   --file <경로>              검토할 문서 · 참고 파일. 여러 번 쓸 수 있습니다(프로젝트 폴더 기준).
@@ -5904,10 +6553,48 @@ function parseAgent(value, what) {
   if (!AGENTS.includes(id)) throw new UsageError(`${what}는 claude, agy, codex 중에서 골라 주세요: ${value}`);
   return id;
 }
+function seatRequest(args) {
+  const participantsRaw = flag(args, "participants");
+  const moderatorRaw = flag(args, "moderator");
+  return {
+    participantAgentIds: participantsRaw ? participantsRaw.split(",").map((item) => item.trim()).filter(Boolean).map((item) => parseAgent(item, "참석자")) : void 0,
+    moderatorAgentId: moderatorRaw ? parseAgent(moderatorRaw, "사회자") : void 0
+  };
+}
+var SEAT_KEYS = ["claude", "agy", "codex", "moderator"];
+function seatOverrides(args) {
+  const seats = {};
+  for (const raw of flagAll(args, "seat")) {
+    const eq = raw.indexOf("=");
+    const key = (eq > 0 ? raw.slice(0, eq) : "").trim().toLowerCase();
+    const value = eq > 0 ? raw.slice(eq + 1).trim() : "";
+    if (!SEAT_KEYS.includes(key) || !value) {
+      throw new UsageError(`--seat 는 "자리=모델" 또는 "자리=모델@강도" 꼴로 적어 주세요(자리: ${SEAT_KEYS.join(", ")}): ${raw}`);
+    }
+    const at = value.lastIndexOf("@");
+    const model = (at >= 0 ? value.slice(0, at) : value).trim();
+    const effort = at >= 0 ? value.slice(at + 1).trim() : "";
+    seats[key] = { ...model ? { model } : {}, ...effort ? { effort } : {} };
+  }
+  return seats;
+}
+function lineupChoice(args) {
+  const preset = flag(args, "lineup")?.trim();
+  const effort = flag(args, "effort")?.trim();
+  return preset && effort ? { preset, effort, seats: seatOverrides(args) } : void 0;
+}
+async function resolveChoice(input) {
+  try {
+    return await resolveLineupChoice(input);
+  } catch (err) {
+    if (err instanceof CouncilInputError) throw new UsageError(err.message);
+    throw err;
+  }
+}
 async function sessionRef(args, projectPath) {
   const raw = requireFlag(args, "session", "세션 id");
-  const sessionsRoot = path11.join(projectPath, COUNCIL_DIR_NAME, "sessions");
-  const entries = await fs11.readdir(sessionsRoot, { withFileTypes: true }).catch(() => []);
+  const sessionsRoot = path12.join(projectPath, COUNCIL_DIR_NAME, "sessions");
+  const entries = await fs12.readdir(sessionsRoot, { withFileTypes: true }).catch(() => []);
   const names = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
   if (names.includes(raw)) return raw;
   const matches = names.filter((name) => name.startsWith(raw));
@@ -5987,6 +6674,7 @@ function buildStatus(info, snapshot) {
       costUsd: Number(council.stats.costUsd.toFixed(4)),
       durationMs: council.stats.durationMs
     },
+    ...council.lineup ? { lineup: summarizeCouncilLineup(council) } : {},
     paths: {
       sessionDir: paths.dir,
       councilJson: paths.councilJson,
@@ -6014,6 +6702,8 @@ function printStatus(status, json) {
   printLines([
     `회의: ${status.title} (${status.kindLabel})`,
     `단계: ${status.phaseLabel}${status.running ? " — 진행 중" : ""}`,
+    status.lineup ? `모델: ${status.lineup.text}` : void 0,
+    ...(status.lineup?.notes ?? []).map((note) => `알림: ${note}`),
     status.message ? `안내: ${status.message}` : void 0,
     status.hint ? `다시 띄우기: ${status.hint}` : void 0,
     status.timedOut ? "기다리는 시간이 다 됐습니다. 회의는 계속 진행 중이니 같은 명령으로 다시 기다리면 됩니다." : void 0,
@@ -6110,9 +6800,9 @@ async function runForeground(payload, json, hold = false) {
 }
 async function runDetached(payload, json) {
   const paths = councilPaths(payload.projectPath, payload.sessionId);
-  await fs11.mkdir(paths.dir, { recursive: true });
-  const payloadFile = path11.join(paths.dir, `.cli-run-${crypto6.randomUUID().slice(0, 8)}.json`);
-  await fs11.writeFile(payloadFile, JSON.stringify(payload), "utf8");
+  await fs12.mkdir(paths.dir, { recursive: true });
+  const payloadFile = path12.join(paths.dir, `.cli-run-${crypto6.randomUUID().slice(0, 8)}.json`);
+  await fs12.writeFile(payloadFile, JSON.stringify(payload), "utf8");
   const logFd = fsSync3.openSync(paths.runLog, "a");
   const child = spawn2(
     process.execPath,
@@ -6145,7 +6835,7 @@ async function runDetached(payload, json) {
   if (child.connected) child.disconnect();
   child.unref();
   if (outcome.type === "failed") {
-    await fs11.rm(payloadFile, { force: true }).catch(() => {
+    await fs12.rm(payloadFile, { force: true }).catch(() => {
     });
     throw new CouncilInputError(outcome.message ?? "실행을 시작하지 못했습니다.");
   }
@@ -6162,8 +6852,8 @@ async function runWorker(args) {
   let handle;
   const since = Date.now();
   try {
-    payload = JSON.parse(await fs11.readFile(payloadFile, "utf8"));
-    await fs11.rm(payloadFile, { force: true }).catch(() => {
+    payload = JSON.parse(await fs12.readFile(payloadFile, "utf8"));
+    await fs12.rm(payloadFile, { force: true }).catch(() => {
     });
     handle = await invoke(payload);
   } catch (err) {
@@ -6189,12 +6879,64 @@ async function launchRun(payload, args) {
 }
 async function readTextFile(file, what) {
   try {
-    return (await fs11.readFile(path11.resolve(file), "utf8")).replace(/^\uFEFF/, "");
+    return (await fs12.readFile(path12.resolve(file), "utf8")).replace(/^\uFEFF/, "");
   } catch {
     throw new UsageError(`${what} 파일을 읽지 못했습니다: ${file}`);
   }
 }
+async function cmdLineup(args) {
+  const choice = lineupChoice(args);
+  if (!choice && (flag(args, "lineup") || flag(args, "effort") || flagAll(args, "seat").length > 0)) {
+    throw new UsageError("미리 보려면 --lineup 과 --effort 를 함께 적어 주세요.");
+  }
+  const plan = await planCouncilSeats(seatRequest(args));
+  const config = await loadConfig();
+  const catalog = await loadLineupCatalog(plan);
+  const options = describeLineupOptions({ plan, config, catalog });
+  const resolved = choice ? summarizeLineup(await resolveChoice({ choice, plan, config }), plan) : void 0;
+  const configPath = getConfigPath();
+  if (bool(args, "json")) {
+    printJson(
+      {
+        ok: true,
+        mustAsk: true,
+        ask: { lineup: "어떤 모델 조합으로 회의를 진행할까요?", effort: "추론 강도는 어느 정도로 할까요?" },
+        ...options,
+        ...resolved ? { resolved } : {},
+        configPath
+      },
+      !bool(args, "ascii")
+    );
+    return EXIT_OK;
+  }
+  printLines([
+    "회의를 시작하기 전에 두 가지를 정합니다.",
+    "",
+    "① 모델 조합 (--lineup)",
+    ...options.presets.map((preset) => `  ${preset.id.padEnd(8)} ${preset.label}${preset.text ? ` — ${preset.text}` : ` — ${preset.description}`}`),
+    "",
+    "② 추론 강도 (--effort)",
+    `  ${options.efforts.map((effort) => `${effort.id} ${effort.label}`).join(" · ")}`,
+    resolved ? "" : void 0,
+    resolved ? `이렇게 시작합니다: ${resolved.text}` : void 0,
+    ...(resolved?.notes ?? []).map((note) => `알림: ${note}`),
+    "",
+    `조합에 들어갈 모델은 설정 파일의 council.lineups 에서 바꿉니다: ${configPath}`
+  ]);
+  return EXIT_OK;
+}
 async function cmdStart(args) {
+  const choice = lineupChoice(args);
+  if (!choice) {
+    const missing = [];
+    if (!flag(args, "lineup")?.trim()) missing.push("lineup");
+    if (!flag(args, "effort")?.trim()) missing.push("effort");
+    const options = missing.map((key) => key === "lineup" ? "--lineup <조합>" : "--effort <강도>").join(" ");
+    throw new LineupRequiredError(
+      `${LINEUP_REQUIRED_MESSAGE} 대신 고르지 말고 사용자에게 물은 뒤 ${options} 를 붙여 다시 실행해 주세요. 고를 수 있는 값: council lineup --json`,
+      missing
+    );
+  }
   const projectPath = await projectRoot(args);
   const kind = requireFlag(args, "kind", "review|discuss");
   if (kind !== "review" && kind !== "discuss") throw new UsageError("--kind 는 review 또는 discuss 입니다.");
@@ -6210,15 +6952,14 @@ async function cmdStart(args) {
   if (kind === "review" && pinned.length === 0) {
     process.stderr.write("알림: 검토할 문서를 --file 로 지정하지 않았습니다. 사회자가 안건을 보고 대상을 찾습니다.\n");
   }
-  const participantsRaw = flag(args, "participants");
-  const participantAgentIds = participantsRaw ? participantsRaw.split(",").map((item) => item.trim()).filter(Boolean).map((item) => parseAgent(item, "참석자")) : void 0;
-  const moderatorRaw = flag(args, "moderator");
+  const seats = seatRequest(args);
+  const plan = await planCouncilSeats(seats);
+  const lineup = await resolveChoice({ choice, plan, config: await loadConfig() });
   const limits = {};
   const maxFindings = intFlag(args, "max-findings");
   const maxDiscuss = intFlag(args, "max-discuss");
   if (maxFindings !== void 0) limits.maxFindingsPerParticipant = maxFindings;
   if (maxDiscuss !== void 0) limits.maxDiscussIssues = maxDiscuss;
-  const moderatorAgentId = moderatorRaw ? parseAgent(moderatorRaw, "사회자") : void 0;
   const title = flag(args, "title")?.trim() || agenda.split(/\r?\n/)[0].slice(0, 40).trim() || "회의";
   const session = await createSession({
     projectPath,
@@ -6237,8 +6978,8 @@ async function cmdStart(args) {
         sessionId: session.id,
         start: {
           kind,
-          participantAgentIds,
-          moderatorAgentId,
+          ...seats,
+          lineup,
           autoApproveBrief: args.flags.has("auto-approve") ? bool(args, "auto-approve") : void 0,
           limits: Object.keys(limits).length > 0 ? limits : void 0
         }
@@ -6316,7 +7057,9 @@ function showPart(part, status, council) {
       name: p.label,
       lens: p.lens,
       status: COUNCIL_PARTICIPANT_STATUS_LABEL[p.status] ?? p.status
-    }))
+    })),
+    // 어떤 모델과 추론 강도로 도는 회의인지. 확인 지점마다 사용자에게 함께 전한다.
+    ...status.lineup ? { lineup: status.lineup } : {}
   };
   const notYet = { ...base, ready: false, message: `아직 이 단계에 이르지 않았습니다(지금: ${status.phaseLabel}).` };
   if (part === "brief") {
@@ -6368,7 +7111,7 @@ async function cmdShow(args) {
     return EXIT_OK;
   }
   if (!bool(args, "json")) {
-    process.stdout.write(await fs11.readFile(status.paths.markdown, "utf8").catch(() => ""));
+    process.stdout.write(await fs12.readFile(status.paths.markdown, "utf8").catch(() => ""));
     return EXIT_OK;
   }
   printJson({
@@ -6401,8 +7144,8 @@ async function cmdShow(args) {
 }
 async function cmdList(args) {
   const projectPath = await projectRoot(args);
-  const sessionsRoot = path11.join(projectPath, COUNCIL_DIR_NAME, "sessions");
-  const entries = await fs11.readdir(sessionsRoot, { withFileTypes: true }).catch(() => []);
+  const sessionsRoot = path12.join(projectPath, COUNCIL_DIR_NAME, "sessions");
+  const entries = await fs12.readdir(sessionsRoot, { withFileTypes: true }).catch(() => []);
   const files = [];
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
@@ -6474,12 +7217,12 @@ async function cmdReport(args) {
     return EXIT_OK;
   }
   const html = await renderCouncilReportHtml({ projectPath, sessionId, variant, upTo });
-  let file = out ? path11.resolve(out) : "";
+  let file = out ? path12.resolve(out) : "";
   if (!file) {
     if (!scratch) {
       throw new UsageError("--variant embed 는 저장할 곳이 필요합니다: --out <파일> (Orca 대화 안에서는 자동으로 정해집니다)");
     }
-    file = path11.join(scratch, `council-${upTo ?? status.phase}-${crypto6.randomUUID().slice(0, 6)}.html`);
+    file = path12.join(scratch, `council-${upTo ?? status.phase}-${crypto6.randomUUID().slice(0, 6)}.html`);
   }
   const bytes = Buffer.byteLength(html, "utf8");
   if (variant === "embed" && bytes > EMBED_MAX_BYTES) {
@@ -6487,10 +7230,10 @@ async function cmdReport(args) {
       `대화에 끼워 넣기에는 보고서가 너무 큽니다(${Math.round(bytes / 1024)}KB). 브라우저용 보고서를 여세요: ${status.paths.report}`
     );
   }
-  await fs11.mkdir(path11.dirname(file), { recursive: true });
-  await fs11.writeFile(file, html, "utf8");
+  await fs12.mkdir(path12.dirname(file), { recursive: true });
+  await fs12.writeFile(file, html, "utf8");
   const titleText = `${upTo ? COUNCIL_CHECKPOINT_LABEL[upTo] : status.phaseLabel} — ${status.title}`.replace(/["{}\r\n]/g, " ");
-  const directive = scratch && path11.dirname(file).toLowerCase() === path11.resolve(scratch).toLowerCase() ? `::orca-visual{file="${path11.basename(file)}" title="${titleText}"}` : void 0;
+  const directive = scratch && path12.dirname(file).toLowerCase() === path12.resolve(scratch).toLowerCase() ? `::orca-visual{file="${path12.basename(file)}" title="${titleText}"}` : void 0;
   if (json) {
     printJson({ ok: true, sessionId, variant, file, bytes, phase: status.phase, directive });
   } else {
@@ -6527,8 +7270,8 @@ async function cmdExportTasks(args) {
     ok: true,
     sessionId,
     taskCount: session.tasks.length,
-    tasksFile: path11.join(dir, "TASKS.md"),
-    specFile: path11.join(dir, "SPEC.md")
+    tasksFile: path12.join(dir, "TASKS.md"),
+    specFile: path12.join(dir, "SPEC.md")
   };
   if (bool(args, "json")) printJson(result);
   else printLines([`${result.taskCount}건을 TASKS로 내보냈습니다.`, `할 일 목록: ${result.tasksFile}`, `기획서: ${result.specFile}`]);
@@ -6585,6 +7328,8 @@ async function main(argv) {
   if (group === "doctor") return cmdDoctor(args);
   if (group !== "council") throw new UsageError(`알 수 없는 명령입니다: ${group}`);
   switch (command) {
+    case "lineup":
+      return cmdLineup(args);
     case "start":
       return cmdStart(args);
     case "continue":
@@ -6621,7 +7366,15 @@ main(process.argv.slice(2)).then(exitAfterFlush).catch((err) => {
   const usage = err instanceof UsageError;
   const code = usage ? EXIT_USAGE : EXIT_FAIL;
   if (wantsJson) {
-    printJson({ ok: false, error: message, busy: err instanceof CouncilBusyError || void 0, usage: usage || void 0 });
+    printJson({
+      ok: false,
+      error: message,
+      busy: err instanceof CouncilBusyError || void 0,
+      usage: usage || void 0,
+      // 모델 조합 · 추론 강도를 사용자에게 물어야 한다는 표시와, 아직 정하지 않은 것.
+      needsLineup: err instanceof LineupRequiredError || void 0,
+      missing: err instanceof LineupRequiredError ? err.missing : void 0
+    });
   } else {
     process.stderr.write(`오류: ${message}
 `);

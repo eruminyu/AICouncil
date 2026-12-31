@@ -9,8 +9,10 @@ import type {
   CouncilIssue,
   CouncilKind,
   CouncilLimits,
+  CouncilLineup,
   CouncilLogEntry,
   CouncilParticipant,
+  CouncilSeat,
   CouncilState,
   SessionState,
   TurnUsage,
@@ -18,7 +20,11 @@ import type {
 import {
   COUNCIL_AGENT_LABEL,
   COUNCIL_FIELD_LABEL,
+  COUNCIL_LINEUP_CUSTOM,
+  COUNCIL_LINEUP_CUSTOM_LABEL,
   COUNCIL_PHASE_LABEL,
+  councilLineupText,
+  councilSeatText,
   isCouncilActivePhase,
 } from '../../shared/councilLabels.js';
 import { getAdapter } from '../adapters/registry.js';
@@ -36,6 +42,7 @@ import { parseTasksMarkdown } from '../workspace/tasks.js';
 import { eventBus } from './bus.js';
 import {
   CouncilBusyError,
+  CouncilInputError,
   councilPaths,
   holdRunLock,
   isRunningElsewhere,
@@ -54,6 +61,7 @@ import {
   buildVerifyPrompt,
   type PromptPair,
 } from './councilPrompts.js';
+import { LINEUP_REQUIRED_MESSAGE } from './councilLineup.js';
 import {
   applyBriefEdits,
   applyReplies,
@@ -84,10 +92,7 @@ import { getLiveSession, persistLiveSession, reloadLiveSession } from './store.j
 // 여기서는 순서 · 횟수 · 종료를 전부 이 파일이 갖고, AI는 각 단계의 칸만 채운다.
 // AI 호출 수는 많아야 1 + 참석자 + 1 + 참석자 + 참석자 + 1 이고, 쟁점이 늘어도 호출 수는 늘지 않는다.
 
-export { CouncilBusyError };
-
-/** 요청 내용이 잘못됐을 때(안건 없음, 참석자 부족 등). HTTP에서는 400으로 돌려준다. */
-export class CouncilInputError extends Error {}
+export { CouncilBusyError, CouncilInputError };
 
 class CouncilAbortError extends Error {
   constructor() {
@@ -118,20 +123,25 @@ const LENSES: Record<CouncilKind, string[]> = {
 
 export interface CouncilParticipantSpec {
   agentId: AgentId;
-  model?: string;
-  effort?: string;
   lens?: string;
 }
 
-export interface CouncilStartParams {
-  projectPath: string;
-  sessionId: string;
-  kind: CouncilKind;
+/** 누가 참석하고 누가 사회를 볼지에 대한 요청. 비워 두면 설정과 설치 상태에서 정한다. */
+export interface CouncilSeatRequest {
   participantAgentIds?: AgentId[];
   participants?: CouncilParticipantSpec[];
   moderatorAgentId?: AgentId;
-  moderatorModel?: string;
-  moderatorEffort?: string;
+}
+
+export interface CouncilStartParams extends CouncilSeatRequest {
+  projectPath: string;
+  sessionId: string;
+  kind: CouncilKind;
+  /**
+   * 사용자가 고른 모델 조합과 추론 강도를 자리별로 풀어 놓은 것(councilLineup.ts의 resolveLineup이 만든다).
+   * 없으면 회의를 시작하지 않는다. 설정값으로 조용히 채우면, 사용자가 모르는 모델과 사용량으로 회의가 돈다.
+   */
+  lineup: CouncilLineup;
   autoApproveBrief?: boolean;
   limits?: Partial<CouncilLimits>;
 }
@@ -249,10 +259,13 @@ async function runOnce(
 ): Promise<AgentRunResult> {
   ctx.throwIfAborted();
   const base = ctx.config.agents[spec.agentId];
+  // 시작할 때 사용자가 고른 값이 있으면 빈 글자("그 도구의 기본값")까지 그대로 쓴다.
+  // 빈 값을 설정값으로 되돌리면 사용자가 고르지 않은 모델로 돌게 된다. 그 기록이 없는 예전 회의만 설정값으로 채운다.
+  const exact = Boolean(ctx.council.lineup);
   const agentConfig: AgentConfig = {
     ...base,
-    model: spec.modelOverride?.trim() || base.model,
-    effort: spec.effortOverride?.trim() || base.effort,
+    model: exact && spec.modelOverride !== undefined ? spec.modelOverride.trim() : spec.modelOverride?.trim() || base.model,
+    effort: exact && spec.effortOverride !== undefined ? spec.effortOverride.trim() : spec.effortOverride?.trim() || base.effort,
   };
 
   // 호출마다 시간 제한을 따로 건다. 한 참석자가 오래 걸려도 회의 전체가 그 참석자를 기다리며 멈추지 않게 한다.
@@ -354,11 +367,17 @@ async function callModerator(
 ): Promise<Raw | null> {
   const { council, config } = ctx;
   const primary = council.moderator;
-  const backup = ALL_AGENTS.find((id) => id !== primary.agentId && config.agents[id]?.enabled);
   const candidates: Array<{ agentId: AgentId; model?: string; effort?: string }> = [
     { agentId: primary.agentId, model: primary.modelOverride, effort: primary.effortOverride },
-    ...(backup ? [{ agentId: backup }] : []),
   ];
+  if (council.lineup) {
+    // 이어받는 쪽도 사용자가 고른 모델로만 부른다. 회의에 앉지 않은 도구는 고른 적이 없으므로 넘기지 않는다.
+    const backup = council.participants.find((p) => p.agentId !== primary.agentId);
+    if (backup) candidates.push({ agentId: backup.agentId, model: backup.modelOverride, effort: backup.effortOverride });
+  } else {
+    const backup = ALL_AGENTS.find((id) => id !== primary.agentId && config.agents[id]?.enabled);
+    if (backup) candidates.push({ agentId: backup });
+  }
 
   for (const [index, candidate] of candidates.entries()) {
     ctx.throwIfAborted();
@@ -375,8 +394,11 @@ async function callModerator(
       });
       if (index > 0) {
         // 같은 이유로 다음 단계에서도 실패할 가능성이 높으니 남은 회의는 바꾼 쪽이 맡는다.
-        council.moderator = { agentId: candidate.agentId };
-        ctx.log('warn', `남은 회의의 사회는 ${COUNCIL_AGENT_LABEL[candidate.agentId]}가 맡습니다.`);
+        council.moderator = council.lineup
+          ? { agentId: candidate.agentId, modelOverride: candidate.model, effortOverride: candidate.effort }
+          : { agentId: candidate.agentId };
+        const seat = council.lineup ? `(${councilSeatText({ model: candidate.model, effort: candidate.effort })})` : '';
+        ctx.log('warn', `남은 회의의 사회는 ${COUNCIL_AGENT_LABEL[candidate.agentId]}${seat}가 맡습니다.`);
       }
       return raw;
     } catch (err) {
@@ -971,16 +993,13 @@ async function isInstalled(agentId: AgentId): Promise<boolean> {
   return Boolean(await findBinary(getAdapter(agentId).binaryName));
 }
 
-async function buildParticipants(
-  config: AppConfig,
-  kind: CouncilKind,
-  params: CouncilStartParams
-): Promise<CouncilParticipant[]> {
+/** 누가 참석할지 정한다. 직접 고른 것이 없으면 설정에서 켜 두었고 이 컴퓨터에 있는 도구 전부다. */
+async function chooseParticipants(config: AppConfig, request: CouncilSeatRequest): Promise<CouncilParticipantSpec[]> {
   const chosen: CouncilParticipantSpec[] | null =
-    params.participants && params.participants.length > 0
-      ? params.participants
-      : params.participantAgentIds && params.participantAgentIds.length > 0
-        ? params.participantAgentIds.map((agentId) => ({ agentId }))
+    request.participants && request.participants.length > 0
+      ? request.participants
+      : request.participantAgentIds && request.participantAgentIds.length > 0
+        ? request.participantAgentIds.map((agentId) => ({ agentId }))
         : null;
 
   let specs: CouncilParticipantSpec[];
@@ -1006,7 +1025,86 @@ async function buildParticipants(
     throw new CouncilInputError(`참석자는 ${MAX_PARTICIPANTS}명까지 고를 수 있습니다.`);
   }
   for (const spec of specs) await requireUsableAgent(config, spec.agentId, '참석자');
+  return specs;
+}
 
+/** 누가 사회를 볼지 정한다. */
+async function chooseModerator(
+  config: AppConfig,
+  request: CouncilSeatRequest,
+  specs: CouncilParticipantSpec[]
+): Promise<AgentId> {
+  if (request.moderatorAgentId) {
+    await requireUsableAgent(config, request.moderatorAgentId, '사회자');
+    return request.moderatorAgentId;
+  }
+  const preferred = mergeCouncilDefaults(config.council).moderatorAgent;
+  // 기본 사회자가 꺼져 있거나 이 컴퓨터에 없으면 참석자 중 첫 번째에게 맡긴다(사용자가 고른 것이 아니므로 오류로 막지 않는다).
+  if (!config.agents[preferred]?.enabled || !(await isInstalled(preferred))) return specs[0].agentId;
+  return preferred;
+}
+
+/**
+ * 회의의 자리(참석자 · 사회자)를 정한다. 모델 조합을 묻거나 풀어 내려면 누가 앉는지부터 알아야 해서,
+ * 회의를 여는 쪽(명령줄 · 앱 서버)이 시작 전에 부른다. startCouncil도 같은 규칙으로 정하므로 둘이 어긋나지 않는다.
+ */
+export async function planCouncilSeats(
+  request: CouncilSeatRequest = {}
+): Promise<{ participants: AgentId[]; moderator: AgentId }> {
+  const config = await loadConfig();
+  const specs = await chooseParticipants(config, request);
+  return {
+    participants: specs.map((spec) => spec.agentId),
+    moderator: await chooseModerator(config, request, specs),
+  };
+}
+
+function cleanSeat(seat: CouncilSeat | undefined): CouncilSeat | null {
+  if (!seat || typeof seat !== 'object') return null;
+  return {
+    model: typeof seat.model === 'string' ? seat.model.trim() : '',
+    effort: typeof seat.effort === 'string' ? seat.effort.trim() : '',
+  };
+}
+
+/** 받은 조합이 이 회의의 모든 자리를 채우는지 확인하고, 기록에 남길 모양으로 다듬는다. */
+function checkLineup(
+  lineup: CouncilLineup | undefined,
+  specs: CouncilParticipantSpec[],
+  moderatorId: AgentId
+): CouncilLineup {
+  if (!lineup || typeof lineup !== 'object') throw new CouncilInputError(LINEUP_REQUIRED_MESSAGE);
+  const agents: Partial<Record<AgentId, CouncilSeat>> = {};
+  for (const agentId of new Set(specs.map((spec) => spec.agentId))) {
+    const seat = cleanSeat(lineup.agents?.[agentId]);
+    if (!seat) {
+      throw new CouncilInputError(`${COUNCIL_AGENT_LABEL[agentId]}에 쓸 모델과 추론 강도가 정해지지 않았습니다.`);
+    }
+    agents[agentId] = seat;
+  }
+  const moderator = cleanSeat(lineup.moderator);
+  if (!moderator) {
+    throw new CouncilInputError(`사회자(${COUNCIL_AGENT_LABEL[moderatorId]})에 쓸 모델과 추론 강도가 정해지지 않았습니다.`);
+  }
+  return {
+    preset: cleanText(lineup.preset, 40) || COUNCIL_LINEUP_CUSTOM,
+    presetLabel: cleanText(lineup.presetLabel, 60) || cleanText(lineup.preset, 40) || COUNCIL_LINEUP_CUSTOM_LABEL,
+    effort: cleanText(lineup.effort, 40) || COUNCIL_LINEUP_CUSTOM,
+    effortLabel: cleanText(lineup.effortLabel, 60) || cleanText(lineup.effort, 40) || COUNCIL_LINEUP_CUSTOM_LABEL,
+    agents,
+    moderator,
+    notes: (Array.isArray(lineup.notes) ? lineup.notes : [])
+      .map((note) => cleanText(note, 300))
+      .filter(Boolean)
+      .slice(0, 12),
+  };
+}
+
+function seatParticipants(
+  kind: CouncilKind,
+  specs: CouncilParticipantSpec[],
+  lineup: CouncilLineup
+): CouncilParticipant[] {
   const total = new Map<AgentId, number>();
   for (const spec of specs) total.set(spec.agentId, (total.get(spec.agentId) ?? 0) + 1);
   const seen = new Map<AgentId, number>();
@@ -1022,8 +1120,8 @@ async function buildParticipants(
       // 같은 도구를 두 번 부른 경우에만 번호를 붙여 구분한다.
       label: (total.get(spec.agentId) ?? 1) > 1 ? `${base} ${nth}` : base,
       lens: cleanText(spec.lens, 200) || lenses[index % lenses.length],
-      modelOverride: spec.model?.trim() || undefined,
-      effortOverride: spec.effort?.trim() || undefined,
+      modelOverride: lineup.agents[spec.agentId]?.model ?? '',
+      effortOverride: lineup.agents[spec.agentId]?.effort ?? '',
       status: 'pending',
     };
   });
@@ -1044,17 +1142,13 @@ export async function startCouncil(params: CouncilStartParams): Promise<CouncilR
     throw new CouncilInputError('안건을 먼저 입력해 주세요.');
   }
 
-  const defaults = mergeCouncilDefaults(config.council);
-  const participants = await buildParticipants(config, params.kind, params);
+  // 자리를 따지기 전에 먼저 본다. 조합을 아예 고르지 않은 요청에는 그 이유를 알려야지, 다른 오류가 앞서면 안 된다.
+  if (!params.lineup) throw new CouncilInputError(LINEUP_REQUIRED_MESSAGE);
 
-  let moderatorId = params.moderatorAgentId ?? defaults.moderatorAgent;
-  if (params.moderatorAgentId) {
-    await requireUsableAgent(config, moderatorId, '사회자');
-  } else if (!config.agents[moderatorId]?.enabled || !(await isInstalled(moderatorId))) {
-    // 기본 사회자가 꺼져 있거나 이 컴퓨터에 없으면 참석자 중 첫 번째에게 맡긴다(사용자가 고른 것이 아니므로 오류로 막지 않는다).
-    moderatorId = participants[0].agentId;
-  }
-  const usingDefaultModerator = !params.moderatorAgentId && moderatorId === defaults.moderatorAgent;
+  const defaults = mergeCouncilDefaults(config.council);
+  const specs = await chooseParticipants(config, params);
+  const moderatorId = await chooseModerator(config, params, specs);
+  const lineup = checkLineup(params.lineup, specs, moderatorId);
 
   const council: CouncilState = {
     version: 1,
@@ -1062,12 +1156,13 @@ export async function startCouncil(params: CouncilStartParams): Promise<CouncilR
     phase: 'briefing',
     moderator: {
       agentId: moderatorId,
-      modelOverride: params.moderatorModel?.trim() || (usingDefaultModerator ? defaults.moderatorModel : undefined) || undefined,
-      effortOverride: params.moderatorEffort?.trim() || (usingDefaultModerator ? defaults.moderatorEffort : undefined) || undefined,
+      modelOverride: lineup.moderator.model,
+      effortOverride: lineup.moderator.effort,
     },
-    participants,
+    participants: seatParticipants(params.kind, specs, lineup),
     limits: resolveLimits(config, params.limits),
     autoApproveBrief: params.autoApproveBrief ?? defaults.autoApproveBrief,
+    lineup,
     findings: [],
     participantSummaries: {},
     issues: [],
@@ -1080,8 +1175,11 @@ export async function startCouncil(params: CouncilStartParams): Promise<CouncilR
     session,
     council,
     config,
-    () => {
+    (ctx) => {
       session.council = council;
+      // 어떤 모델로 도는지 진행 기록의 첫 줄에 남긴다. 고른 대로 맞추지 못한 것은 경고로 따로 적는다.
+      ctx.log('info', `모델 조합 ${lineup.presetLabel} · 추론 강도 ${lineup.effortLabel} — ${councilLineupText(council)}`);
+      for (const note of lineup.notes) ctx.log('warn', note);
     },
     async (ctx) => {
       // 이전 회의의 시점 사본이 새 회의의 것처럼 남아 있지 않게 치운다(이 폴더에는 우리가 만든 HTML만 있다).

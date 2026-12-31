@@ -127,7 +127,7 @@ AICouncil은 PC에 설치된 로컬 AI CLI를 실행합니다. 사용하실 CLI�
 3. **새 세션 만들기**: 좌측 **`+ 새 세션`** 버튼을 눌러 세션 제목을 입력합니다.
 4. **협업 시작**:
    - **핸드오프 · 릴레이**: 상단 `파이프라인 편집`에서 AI 순서/역할을 고르고, 개발 과제를 적은 뒤 **`1턴 진행`** 또는 **`1사이클 릴레이`** 클릭!
-   - **회의**: `회의 종류`(문서 검토 / 자유 회의)를 고르고 안건을 적은 뒤(검토할 문서는 좌측 파일 목록에서 핀으로 지정) **`회의 시작`** 클릭 → 사회자가 쓴 목적서를 읽고 **`승인하고 진행`** → 결론이 나오면 **`보고서 열기`**로 확인하고, 이어서 만들려면 **`TASKS로 내보내기`** → **`제작 · 검수`** 탭에서 구현!
+   - **회의**: `회의 종류`(문서 검토 / 자유 회의)를 고르고 안건을 적은 뒤(검토할 문서는 좌측 파일 목록에서 핀으로 지정) **`모델 조합`** 과 **`추론 강도`** 를 고르고 **`회의 시작`** 클릭 *(고르는 칸은 v1.1.0 실행 파일에는 없습니다. 소스로 실행하면 보입니다)* → 사회자가 쓴 목적서를 읽고 **`승인하고 진행`** → 결론이 나오면 **`보고서 열기`**로 확인하고, 이어서 만들려면 **`TASKS로 내보내기`** → **`제작 · 검수`** 탭에서 구현!
 5. **되돌리기(롤백)**: Write 권한 에이전트가 파일을 수정한 턴에는 항상 **`롤백`** 버튼이 생깁니다. 결과가 마음에 들지 않으면 1클릭으로 해당 턴 직전 파일 상태로 복원됩니다.
 
 ---
@@ -146,6 +146,7 @@ AICouncil은 PC에 설치된 로컬 AI CLI를 실행합니다. 사용하실 CLI�
 
 - **회의 종류**: `문서 검토`(있는 문서의 사실 오류 · 빠진 것 · 모순 찾기) / `자유 회의`(질문에 대한 제안을 모으고, 누가 무엇을 골랐는지 정리)
 - **AI를 부르는 횟수가 정해져 있습니다**: 참석자 3명이면 6~12번(사회자 3 + 의견 3 + 문답 0~6). 같은 쟁점을 끝없이 주고받지 않습니다.
+- **회의마다 모델과 추론 강도를 직접 고릅니다**: `모델 조합`(설정값 그대로 / 가볍게 / 깊게 / 자리마다 직접)과 `추론 강도`(낮음 · 보통 · 높음 · 매우 높음 · 최대 / 설정값 그대로)를 고르기 전에는 회의가 열리지 않습니다. 앱 · 명령줄 · 에이전트 스킬 · Orca 패널 어디서 열어도 같습니다. 고른 값이 자리(참석자 · 사회자)마다 어떤 모델이 되는지와 고른 대로 맞추지 못한 것을 시작 전에 보여 주고, 보고서에도 남깁니다. *(추론 강도: AI가 답하기 전에 얼마나 오래 생각하는지. 높을수록 느리고 사용량이 늘어납니다.)*
 - **확인 지점마다 문서가 생깁니다**: 쉬운 말 요약과 용어 풀이가 들어간 `초기 플랜` · `중간 요약` · `최종 요약`(HTML), 전체 보고서 `report.html`, 마크다운 `COUNCIL.md`.
 - **회의는 원본 파일을 고치지 않습니다.** 결론을 반영할지는 사용자가 정하고, 할 일은 `TASKS.md`로 내보내 **제작 · 검수** 탭에서 이어 갈 수 있습니다.
 - 이전 버전의 `기획 · 토론` 기록은 회의 탭 아래 `예전 토론 기록 (읽기 전용)`에서 볼 수 있습니다.
@@ -157,7 +158,8 @@ AICouncil은 PC에 설치된 로컬 AI CLI를 실행합니다. 사용하실 CLI�
 ```powershell
 # 전체 설치를 했다면 (저장소 폴더에서)
 node dist/server/server/cli.js doctor      # Node · AI CLI · 설정 확인
-node dist/server/server/cli.js council start --kind review --agenda "이 계획서가 앞뒤가 맞는지 봐 주세요" --file docs/plan.md --project C:\내\프로젝트
+node dist/server/server/cli.js council lineup   # 고를 수 있는 모델 조합 · 추론 강도 보기
+node dist/server/server/cli.js council start --kind review --lineup light --effort medium --agenda "이 계획서가 앞뒤가 맞는지 봐 주세요" --file docs/plan.md --project C:\내\프로젝트
 node dist/server/server/cli.js --help      # 전체 사용법
 
 # 스킬만 설치했다면 스킬 폴더의 회의 도구로 같은 명령을 씁니다
@@ -165,6 +167,21 @@ node "$HOME/.agents/skills/ai-council/scripts/aicouncil.mjs" doctor
 ```
 
 - 전체 설치에서는 `bin\aicouncil.cmd`(PowerShell · CMD) · `bin/aicouncil`(Git Bash)로도 같은 명령을 쓸 수 있습니다.
+- `--lineup`(모델 조합)과 `--effort`(추론 강도)는 **반드시 적어야 합니다.** 빠지면 회의를 열지 않고 무엇이 빠졌는지 알려 줍니다.
+  - 조합: `config`(설정값 그대로) · 저장해 둔 조합의 이름(처음에는 `light` 가볍게 · `deep` 깊게) · `custom`(자리마다 직접)
+  - 강도: `low` · `medium` · `high` · `xhigh` · `max` · `config`(설정값 그대로)
+  - 한 자리만 따로 정하려면 `--seat codex=gpt-6.2-sol@high` 처럼 덧붙입니다(자리: `claude` · `agy` · `codex` · `moderator`). `council lineup --lineup light --effort high` 처럼 부르면 시작하지 않고 결과만 미리 봅니다.
+  - 모델이 고른 강도를 받지 않으면 가장 가까운 낮은 강도로 맞추고, 그 사실을 알립니다. 조용히 바꾸지 않습니다.
+- 조합에 들어가는 모델은 설정 파일의 `council.lineups` 에서 바꾸거나 더합니다(적어 두면 그 목록이 기본 조합을 대신합니다). 설정 파일의 위치는 `council lineup` 이 알려 줍니다.
+  ```json
+  "council": {
+    "lineups": [
+      { "id": "light", "label": "가볍게", "models": { "claude": "haiku", "agy": "gemini-helium-low", "codex": "gpt-6-luna" } },
+      { "id": "deep", "label": "깊게", "models": { "claude": "opus", "agy": "gemini-4-neon-high", "codex": "gpt-6.2-sol" }, "moderatorModel": "fable" }
+    ]
+  }
+  ```
+  `moderatorModel` 은 사회자에게만 다른 모델을 쓰고 싶을 때 적습니다(없으면 사회자 도구의 조합 모델을 씁니다).
 - 회의 기록은 앱과 같은 `.ai-council/` 폴더에 쌓입니다. 모델 · 참석자 설정은 전체 설치에서는 `<AICouncil 폴더>/data/config.json`, 스킬만 설치했을 때는 홈 폴더의 `.aicouncil/config.json` 을 따릅니다(`doctor` 가 어느 파일인지 알려 줍니다).
 
 ### Orca에서 쓰기

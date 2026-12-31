@@ -38,6 +38,35 @@ export interface CouncilSnapshot {
   running: boolean;
 }
 
+/** 회의를 시작할 때 사용자가 고른 모델 조합과 추론 강도. 서버가 자리별 모델 · 강도로 푼다. */
+export interface CouncilLineupChoice {
+  /** 'config' · 'custom' · 설정에 저장한 조합의 id */
+  preset: string;
+  /** 'config' · 추론 강도 */
+  effort: string;
+  /** "자리마다 직접"일 때 자리별로 고른 모델. 자리 이름은 서버가 알려 준 seat 값이다. */
+  seats?: Record<string, { model?: string; effort?: string }>;
+}
+
+/** 고른 것이 자리마다 어떤 모델 · 추론 강도가 되는지. notes는 고른 대로 맞추지 못한 것이다. */
+export interface CouncilLineupSummary {
+  presetLabel: string;
+  effortLabel: string;
+  seats: Array<{ name: string; text: string }>;
+  text: string;
+  notes: string[];
+}
+
+export interface CouncilLineupOptions {
+  seats: Array<{ seat: string; agentId: AgentId; name: string }>;
+  presets: Array<{ id: string; label: string; description: string; text: string }>;
+  efforts: Array<{ id: string; label: string; description: string; primary: boolean }>;
+  /** 자리마다 직접 고를 때의 모델 목록. 맨 앞의 'default'는 그 도구의 기본 모델이다. */
+  models: Partial<Record<AgentId, Array<{ id: string; label: string; efforts: string[] }>>>;
+  /** lineup을 함께 보냈을 때만 온다. */
+  resolved?: CouncilLineupSummary;
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: 'same-origin',
@@ -341,6 +370,17 @@ export const api = {
     ),
 
   // ── 사회자 진행형 회의 ──
+  // 고를 수 있는 모델 조합 · 추론 강도를 받는다. lineup을 함께 보내면 그 선택이 자리마다 무엇이 되는지도 온다(회의는 열리지 않는다).
+  councilLineup: (payload: {
+    participantAgentIds: AgentId[];
+    moderatorAgentId: AgentId;
+    lineup?: CouncilLineupChoice;
+  }) =>
+    request<CouncilLineupOptions>('/api/council/lineup', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   startCouncil: (
     sessionId: string,
     payload: {
@@ -348,6 +388,8 @@ export const api = {
       kind: CouncilKind;
       participantAgentIds?: AgentId[];
       moderatorAgentId?: AgentId;
+      // 없으면 서버가 회의를 열지 않는다. 회의마다 사용자가 직접 고른 값이어야 한다.
+      lineup: CouncilLineupChoice;
       autoApproveBrief?: boolean;
     }
   ) =>

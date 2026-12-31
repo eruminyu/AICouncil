@@ -3,7 +3,14 @@ import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AgentConfig, AgentId, AppConfig, CouncilDefaults, RolePreset } from '../shared/types.js';
+import type {
+  AgentConfig,
+  AgentId,
+  AppConfig,
+  CouncilDefaults,
+  CouncilLineupPreset,
+  RolePreset,
+} from '../shared/types.js';
 import { findBinary } from './utils/windows.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -151,13 +158,67 @@ export const DEFAULT_COUNCIL: CouncilDefaults = {
     shortTimeoutSec: 420,
     moderatorTimeoutSec: 420,
   },
+  // 회의를 시작할 때 이름으로 고르는 모델 조합. 설정 파일의 council.lineups 에서 바꾸거나 더할 수 있다.
+  // 모델 이름은 도구마다 세대가 바뀌면 달라지므로 코드에 박아 두지 않고 설정에 둔다(여기 값은 처음 채워 넣는 기본값이다).
+  lineups: [
+    {
+      id: 'light',
+      label: '가볍게',
+      description: '빠르고 사용량이 적은 모델입니다. 간단한 확인에 맞습니다.',
+      models: { claude: 'haiku', agy: 'gemini-helium-low', codex: 'gpt-6-luna' },
+    },
+    {
+      id: 'deep',
+      label: '깊게',
+      description: '상위 모델입니다. 중요한 결정이나 까다로운 검토에 맞습니다.',
+      models: { claude: 'opus', agy: 'gemini-4-neon-high', codex: 'gpt-6.2-sol' },
+    },
+  ],
 };
+
+const LINEUP_ID = /^[a-z0-9][a-z0-9-]{0,30}$/;
+// 'config' · 'custom' 은 조합 자리에서, 'default' 는 모델 자리에서 따로 뜻이 있는 이름이다.
+const RESERVED_LINEUP_IDS = new Set(['config', 'custom', 'default']);
+const LINEUP_AGENTS: AgentId[] = ['claude', 'agy', 'codex'];
+
+/**
+ * 설정 파일에서 읽은 모델 조합을 쓸 수 있는 것만 남긴다. 사람이 손으로 고치는 값이라 모양이 틀릴 수 있다.
+ * 배열이 아니면 null(기본 조합을 쓴다), 빈 배열이면 "저장한 조합 없음"으로 그대로 둔다.
+ */
+function cleanLineups(value: unknown): CouncilLineupPreset[] | null {
+  if (!Array.isArray(value)) return null;
+  const seen = new Set<string>();
+  const result: CouncilLineupPreset[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Record<string, unknown>;
+    const id = typeof raw.id === 'string' ? raw.id.trim().toLowerCase() : '';
+    if (!LINEUP_ID.test(id) || RESERVED_LINEUP_IDS.has(id) || seen.has(id)) continue;
+    const models: Partial<Record<AgentId, string>> = {};
+    if (raw.models && typeof raw.models === 'object') {
+      for (const agentId of LINEUP_AGENTS) {
+        const model = (raw.models as Record<string, unknown>)[agentId];
+        if (typeof model === 'string') models[agentId] = model.trim();
+      }
+    }
+    seen.add(id);
+    result.push({
+      id,
+      label: typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim() : id,
+      description: typeof raw.description === 'string' ? raw.description.trim() : undefined,
+      models,
+      moderatorModel: typeof raw.moderatorModel === 'string' ? raw.moderatorModel.trim() : undefined,
+    });
+  }
+  return result;
+}
 
 export function mergeCouncilDefaults(partial?: Partial<CouncilDefaults> | null): CouncilDefaults {
   return {
     ...DEFAULT_COUNCIL,
     ...(partial ?? {}),
     limits: { ...DEFAULT_COUNCIL.limits, ...(partial?.limits ?? {}) },
+    lineups: cleanLineups(partial?.lineups) ?? DEFAULT_COUNCIL.lineups,
   };
 }
 
