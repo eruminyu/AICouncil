@@ -26,9 +26,9 @@
     "setup": "node scripts/setup.mjs",
     "test": "tsx --test server/engine/councilRules.test.ts server/engine/council.test.ts server/report/councilReport.test.ts server/cli.test.ts scripts/install-skill.test.mjs scripts/build-skill.test.mjs",
     "electron:start": "npm run build && electron .",
-    "dist:win": "npm run build && electron-builder --win portable",
-    "dist:win:setup": "npm run build && electron-builder --win nsis",
-    "dist:win:all": "npm run build && electron-builder --win portable nsis"
+    "dist:win": "node scripts/clean-dist.mjs && npm run build && electron-builder --win portable",
+    "dist:win:setup": "node scripts/clean-dist.mjs && npm run build && electron-builder --win nsis",
+    "dist:win:all": "node scripts/clean-dist.mjs && npm run build && electron-builder --win portable nsis"
   },
   "build": {
     "appId": "com.eruminyu.aicouncil",
