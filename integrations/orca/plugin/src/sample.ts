@@ -1,7 +1,65 @@
 // 테스트(*.test.tsx)와 화면 점검(panel.check.ts)이 함께 쓰는 표본. 실제 CLI가 낸 답을 줄인 것이다.
-import type { CouncilDetail, CouncilListItem, Project } from './protocol'
+import type { CouncilDetail, CouncilListItem, LineupSummary, Project } from './protocol'
 
 export const PROJECT: Project = { path: 'C:/demo', name: '데모' }
+
+/** `council lineup --json` 의 답. 화면이 쓰지 않는 칸(mustAsk · ask · primary · efforts)도 실제처럼 섞여 있다. */
+export const LINEUP_OPTIONS = {
+  ok: true,
+  mustAsk: true,
+  ask: { lineup: '어떤 모델 조합으로 회의를 진행할까요?', effort: '추론 강도는 어느 정도로 할까요?' },
+  seats: [
+    { seat: 'claude', agentId: 'claude', name: 'Claude Code' },
+    { seat: 'codex', agentId: 'codex', name: 'Codex' },
+    { seat: 'moderator', agentId: 'claude', name: '사회자(Claude Code)' }
+  ],
+  presets: [
+    {
+      id: 'config',
+      label: '설정값 그대로',
+      description: '설정에 정해 둔 모델을 그대로 씁니다.',
+      text: 'Claude Code 기본 모델 · Codex 기본 모델 · 사회자(Claude Code) 기본 모델'
+    },
+    {
+      id: 'light',
+      label: '가볍게',
+      description: '빠르고 사용량이 적은 모델입니다.',
+      text: 'Claude Code haiku · Codex gpt-6-luna · 사회자(Claude Code) haiku'
+    },
+    { id: 'custom', label: '자리마다 직접', description: '참석자와 사회자마다 모델을 따로 고릅니다.', text: '' }
+  ],
+  efforts: [
+    { id: 'low', label: '낮음', description: '빠르고 사용량이 적습니다.', primary: true },
+    { id: 'xhigh', label: '매우 높음', description: '아주 오래 생각합니다.', primary: true },
+    { id: 'config', label: '설정값 그대로', description: '설정에 정해 둔 강도를 그대로 씁니다.', primary: false }
+  ],
+  models: {
+    claude: [
+      { id: 'default', label: '그 도구의 기본 모델', efforts: [] },
+      { id: 'opus', label: 'Opus 최신 별칭 (opus)', efforts: ['low', 'xhigh'] }
+    ],
+    codex: [
+      { id: 'default', label: '그 도구의 기본 모델', efforts: [] },
+      { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol (gpt-6.2-sol)', efforts: ['low', 'xhigh'] }
+    ]
+  },
+  configPath: 'C:/demo/data/config.json'
+}
+
+/** 조합 "가볍게" + 강도 "매우 높음"을 골랐을 때의 결과. Codex의 모델이 그 강도를 받지 않아 낮춰졌다. */
+export const LINEUP_RESOLVED: LineupSummary & { preset: string; effort: string } = {
+  preset: 'light',
+  presetLabel: '가볍게',
+  effort: 'xhigh',
+  effortLabel: '매우 높음',
+  seats: [
+    { name: 'Claude Code', text: 'haiku · xhigh' },
+    { name: 'Codex', text: 'gpt-6-luna · high' },
+    { name: '사회자(Claude Code)', text: 'haiku · xhigh' }
+  ],
+  text: '모델 조합 가볍게 · 추론 강도 매우 높음 — Claude Code haiku · xhigh / Codex gpt-6-luna · high / 사회자(Claude Code) haiku · xhigh',
+  notes: ['Codex: gpt-6-luna 모델은 xhigh 강도를 받지 않아 가장 가까운 high 강도를 씁니다.']
+}
 
 const labels: CouncilDetail['labels'] = {
   steps: [

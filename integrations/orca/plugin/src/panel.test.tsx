@@ -7,7 +7,7 @@ import { afterEach, assert, mockHost, mount, mountWorker, test, type TestPanel }
 import { locateCli } from './cli'
 import * as panelModule from './panel'
 import type { CouncilDetail } from './protocol'
-import { DONE, FAILED, LIST, RUNNING, WAITING } from './sample'
+import { DONE, FAILED, LINEUP_OPTIONS, LINEUP_RESOLVED, LIST, RUNNING, WAITING } from './sample'
 import * as workerModule from './worker'
 
 const FAKE_CLI = `
@@ -17,7 +17,9 @@ const texts = args.flatMap((arg, i) => /^--(agenda|note)-file$/.test(arg) ? [fs.
 fs.appendFileSync(path.join(__dirname, 'calls.jsonl'), JSON.stringify({ args, texts }) + '\\n')
 const answers = JSON.parse(fs.readFileSync(path.join(__dirname, 'answers.json'), 'utf8'))
 const session = args[args.indexOf('--session') + 1]
-const answer = answers[args[1] + ' ' + session] ?? answers[args[1]] ?? { ok: false, error: 'unexpected: ' + args.join(' ') }
+// 고른 것을 함께 보낸 lineup은 미리 보기다. 고를 수 있는 것만 묻는 호출과 답이 다르다.
+const command = args[1] === 'lineup' && args.includes('--lineup') ? 'lineup preview' : args[1]
+const answer = answers[args[1] + ' ' + session] ?? answers[command] ?? { ok: false, error: 'unexpected: ' + args.join(' ') }
 process.stdout.write(JSON.stringify(answer))
 process.exitCode = answer.ok ? 0 : 1
 `
@@ -81,6 +83,8 @@ async function open(answers: Record<string, unknown> = {}, cliPath?: string, whe
         'show s-wait': shown(WAITING),
         'show s-done': shown(DONE),
         'show s-error': shown(FAILED),
+        lineup: LINEUP_OPTIONS,
+        'lineup preview': { ...LINEUP_OPTIONS, resolved: LINEUP_RESOLVED },
         ...next
       })
     )
@@ -105,6 +109,7 @@ async function open(answers: Record<string, unknown> = {}, cliPath?: string, whe
     'council.list',
     'council.show',
     'council.stamps',
+    'council.lineup',
     'council.start',
     'council.continue',
     'council.revise',
@@ -180,20 +185,149 @@ test('목적서를 다시 쓰게 할 때 여러 줄 메모를 파일로 넘긴�
   clean()
 })
 
-test('새 회의의 종류 · 안건 · 파일을 start 인자로 만든다', async () => {
+const LINEUP_RADIO = { type: 'RadioGroup', label: /^모델 조합/ }
+const EFFORT_SELECT = { type: 'Select', label: /^추론 강도/ }
+// 고른 것이 자리마다 무엇이 되는지 보여 주는 상자. 이것이 보인 뒤에만 시작할 수 있다.
+const PREVIEW_CARD = { type: 'Card', label: '이렇게 시작합니다' }
+
+test('새 회의의 종류 · 안건 · 파일 · 고른 모델 조합과 추론 강도를 start 인자로 만든다', async () => {
   const { view, project, calls, sees, clean } = await open({ start: { ok: true, sessionId: 's-wait' } })
   await view.press({ text: '새 회의' })
   await view.type({ label: '안건' }, '계획서 확인\n둘째 줄')
   await view.type({ label: '검토할 파일' }, 'docs/plan.md\n\n docs/b c.md ')
+  await view.select(LINEUP_RADIO, 'light')
+  await view.select(EFFORT_SELECT, 'xhigh')
   await view.press({ text: '회의 시작' })
   const [call] = calls('start')
   const agendaAt = call.args.indexOf('--agenda-file')
   assert.deepEqual(call.args.filter((_, index) => index !== agendaAt + 1), [
     'council', 'start', '--project', project, '--kind', 'review', '--agenda-file',
-    '--file', 'docs/plan.md', '--file', 'docs/b c.md', '--detach', '--json'
+    '--file', 'docs/plan.md', '--file', 'docs/b c.md', '--lineup', 'light', '--effort', 'xhigh', '--detach', '--json'
   ])
   assert.deepEqual(call.texts, ['계획서 확인\n둘째 줄'])
   sees('목적서 승인하고 진행')
+  clean()
+})
+
+test('모델 조합과 추론 강도를 고르기 전에는 회의를 시작할 수 없고, 고른 결과를 먼저 보여 준다', async () => {
+  const { view, calls, sees, hides, clean } = await open({ start: { ok: true, sessionId: 's-wait' } })
+  const start = () => view.find({ type: 'Button', text: '회의 시작' })
+  await view.press({ text: '새 회의' })
+  await view.type({ label: '안건' }, '계획서 확인')
+
+  // 아무것도 골라져 있지 않고, 안건을 적어도 시작 버튼은 잠겨 있다.
+  assert.equal(view.valueOf(LINEUP_RADIO) || undefined, undefined)
+  assert.equal(view.valueOf(EFFORT_SELECT) || undefined, undefined)
+  assert.equal(start()?.disabled, true)
+  sees('모델 조합과 추론 강도를 고르면 시작할 수 있습니다.')
+  // 조합마다 이 회의의 자리에 어떤 모델이 앉는지를 함께 보여 준다.
+  const shownPresets = view.find(LINEUP_RADIO)?.props.options as { value: string; description: string }[]
+  assert.deepEqual(
+    shownPresets.map((item) => [item.value, item.description]),
+    [
+      ['config', 'Claude Code 기본 모델 · Codex 기본 모델 · 사회자(Claude Code) 기본 모델'],
+      ['light', 'Claude Code haiku · Codex gpt-6-luna · 사회자(Claude Code) haiku'],
+      ['custom', '참석자와 사회자마다 모델을 따로 고릅니다.']
+    ]
+  )
+  assert.deepEqual(calls('lineup').map((call) => call.args), [['council', 'lineup', '--ascii', '--json']])
+
+  // 하나만 골라서는 시작할 수 없다.
+  await view.select(LINEUP_RADIO, 'light')
+  assert.equal(start()?.disabled, true)
+  assert.equal(view.find(PREVIEW_CARD), null)
+  assert.equal(calls('lineup').length, 1, '다 고르기 전에는 미리 보기를 묻지 않는다')
+
+  // 둘 다 고르면 자리마다 무엇으로 도는지와 맞추지 못한 것을 보여 주고, 그때 시작할 수 있다.
+  await view.select(EFFORT_SELECT, 'xhigh')
+  assert.deepEqual(calls('lineup').at(-1)?.args, [
+    'council', 'lineup', '--ascii', '--lineup', 'light', '--effort', 'xhigh', '--json'
+  ])
+  assert.ok(view.find(PREVIEW_CARD))
+  assert.match(view.find({ type: 'KeyValue', label: '자리마다 쓰는 모델과 추론 강도' })?.text ?? '', /Codex gpt-6-luna · high/)
+  assert.ok(view.find({ type: 'Callout', label: '고른 대로 맞추지 못한 것' }))
+  sees(/가장 가까운 high 강도를 씁니다/)
+  assert.equal(start()?.disabled, false)
+  assert.equal(calls('start').length, 0, '고르기만 해서는 시작되지 않는다')
+
+  await view.press({ text: '회의 시작' })
+  assert.equal(calls('start').length, 1)
+
+  // 다음 회의는 처음부터 다시 고른다. 지난번에 고른 값이 채워져 있지 않다.
+  await view.press({ text: '← 회의 목록' })
+  await view.press({ text: '새 회의' })
+  await view.type({ label: '안건' }, '두 번째 안건')
+  assert.equal(view.valueOf(LINEUP_RADIO) || undefined, undefined)
+  assert.equal(view.valueOf(EFFORT_SELECT) || undefined, undefined)
+  assert.equal(start()?.disabled, true)
+  assert.equal(view.find(PREVIEW_CARD), null)
+  clean()
+})
+
+test('자리마다 직접 고르면 모든 자리의 모델을 골라야 시작할 수 있고, 고른 모델을 --seat 로 넘긴다', async () => {
+  const { view, calls, clean } = await open({ start: { ok: true, sessionId: 's-wait' } })
+  const start = () => view.find({ type: 'Button', text: '회의 시작' })
+  await view.press({ text: '새 회의' })
+  await view.type({ label: '안건' }, '계획서 확인')
+  const seatSelects = () => view.findAll({ type: 'Select', label: /의 모델$/ }).map((item) => item.label)
+  assert.deepEqual(seatSelects(), [])
+  await view.select(LINEUP_RADIO, 'custom')
+  await view.select(EFFORT_SELECT, 'low')
+  assert.deepEqual(seatSelects(), ['Claude Code의 모델', 'Codex의 모델', '사회자(Claude Code)의 모델'])
+  assert.equal(start()?.disabled, true, '자리의 모델을 다 고르기 전에는 시작할 수 없다')
+  assert.equal(calls('lineup').length, 1)
+
+  await view.select({ type: 'Select', label: 'Claude Code의 모델' }, 'opus')
+  await view.select({ type: 'Select', label: 'Codex의 모델' }, 'default')
+  assert.equal(start()?.disabled, true)
+  await view.select({ type: 'Select', label: '사회자(Claude Code)의 모델' }, 'opus')
+  const seats = ['--seat', 'claude=opus', '--seat', 'codex=default', '--seat', 'moderator=opus']
+  assert.deepEqual(calls('lineup').at(-1)?.args, [
+    'council', 'lineup', '--ascii', '--lineup', 'custom', '--effort', 'low', ...seats, '--json'
+  ])
+  assert.equal(start()?.disabled, false)
+
+  await view.press({ text: '회의 시작' })
+  const [call] = calls('start')
+  const at = call.args.indexOf('--lineup')
+  assert.deepEqual(call.args.slice(at, at + 10), ['--lineup', 'custom', '--effort', 'low', ...seats])
+  clean()
+})
+
+test('고를 수 있는 모델을 못 불러오거나 선택이 맞지 않으면 이유를 보여 주고 시작을 막는다', async () => {
+  const { view, calls, sees, hides, clean, setAnswers } = await open({
+    lineup: { ok: false, error: '참석자가 2명 이상이어야 하는데, 이 컴퓨터에 설치되어 있고 설정에서 켜진 AI 도구가 1개뿐입니다.' }
+  })
+  const start = () => view.find({ type: 'Button', text: '회의 시작' })
+  await view.press({ text: '새 회의' })
+  await view.type({ label: '안건' }, '계획서 확인')
+  assert.ok(view.find({ type: 'Callout', label: '고를 수 있는 모델을 불러오지 못했습니다' }))
+  sees(/AI 도구가 1개뿐입니다/)
+  assert.equal(start()?.disabled, true)
+
+  setAnswers({ 'lineup preview': { ok: false, error: '모델 조합을 찾지 못했습니다: light.' } })
+  await view.press({ text: '다시 불러오기' })
+  await view.select(LINEUP_RADIO, 'light')
+  await view.select(EFFORT_SELECT, 'low')
+  assert.ok(view.find({ type: 'Callout', label: '이 선택으로는 시작할 수 없습니다' }))
+  sees('모델 조합을 찾지 못했습니다: light.')
+  assert.equal(view.find(PREVIEW_CARD), null)
+  assert.equal(start()?.disabled, true)
+  assert.equal(calls('start').length, 0)
+  clean()
+})
+
+test('열린 회의에서 어떤 모델과 추론 강도로 도는지 보여 준다', async () => {
+  const waiting = { ...WAITING, status: { ...WAITING.status, lineup: LINEUP_RESOLVED } }
+  const { view, sees, clean } = await open({ 'show s-wait': shown(waiting) })
+  await view.press({ role: 'button', text: /확인 대기\)/ })
+  // 승인을 기다릴 때는 펼쳐져 있다: 승인하면 이 모델로 끝까지 돈다.
+  assert.ok(view.find({ type: 'Collapsible', label: '모델 조합 가볍게 · 추론 강도 매우 높음' }))
+  assert.match(
+    view.find({ type: 'KeyValue', label: '자리마다 쓰는 모델과 추론 강도' })?.text ?? '',
+    /Claude Code haiku · xhigh Codex gpt-6-luna · high 사회자\(Claude Code\) haiku · xhigh/
+  )
+  sees(/가장 가까운 high 강도를 씁니다/)
   clean()
 })
 

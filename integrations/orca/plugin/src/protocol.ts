@@ -25,6 +25,34 @@ export type Place = {
 
 export type CouncilKind = 'review' | 'discuss'
 
+/** 자리마다 실제로 쓰는 모델과 추론 강도. 회의 도구가 사람이 읽는 글로 만들어 준다. */
+export type LineupSummary = {
+  presetLabel: string
+  effortLabel: string
+  seats: { name: string; text: string }[]
+  /** 위 내용을 한 줄로 */
+  text: string
+  /** 고른 대로 맞추지 못한 것(그 모델이 받지 않는 강도 등) */
+  notes: string[]
+}
+
+/** 회의를 시작하기 전에 사용자가 고를 수 있는 것. 회의 도구의 `council lineup` 답에서 화면에 쓰는 부분이다. */
+export type LineupOptions = {
+  /** 이 회의의 자리: 참석하는 도구마다 하나 + 사회자 */
+  seats: { seat: string; agentId: string; name: string }[]
+  presets: { id: string; label: string; description: string; text: string }[]
+  efforts: { id: string; label: string; description: string }[]
+  /** 도구(agentId)마다 고를 수 있는 모델. "자리마다 직접"을 골랐을 때 쓴다. */
+  models: Record<string, { id: string; label: string }[]>
+  /** 조합에 들어 있는 모델을 바꾸는 설정 파일 */
+  configPath: string
+  /** 고른 것을 함께 보냈을 때만 온다: 그 선택이 자리마다 무엇이 되는지 */
+  resolved?: LineupSummary
+}
+
+/** 사용자가 고른 모델 조합 · 추론 강도. seats는 "자리마다 직접"에서 자리 → 모델. */
+export type LineupChoice = { lineup: string; effort: string; seats: Record<string, string> }
+
 export type CouncilListItem = {
   sessionId: string
   title: string
@@ -50,6 +78,8 @@ export type CouncilStatus = {
   nextActions: string[]
   stats: { calls: number; durationMs: number }
   paths: { councilJson: string }
+  /** 예전에 빌드한 회의 도구로 연 회의에는 없다. */
+  lineup?: LineupSummary
 }
 
 export type CouncilBrief = {
@@ -116,8 +146,10 @@ declare module 'orca' {
     'council.show': { input: SessionInput; output: Result<{ detail: CouncilDetail }> }
     /** council.json들의 수정 시각. 회의 내용을 다시 읽을지 싸게 판단하는 데 쓴다. */
     'council.stamps': { input: { files: string[] }; output: { stamps: (number | null)[] } }
+    /** choice가 null이면 고를 수 있는 것만, 있으면 그 선택이 자리마다 무엇이 되는지도 돌려준다(회의는 열지 않는다). */
+    'council.lineup': { input: { choice: LineupChoice | null }; output: Result<{ options: LineupOptions }> }
     'council.start': {
-      input: { project: string; kind: CouncilKind; agenda: string; files: string[] }
+      input: { project: string; kind: CouncilKind; agenda: string; files: string[]; choice: LineupChoice }
       output: Result<{ sessionId: string }>
     }
     'council.continue': { input: SessionInput; output: Result<{}> }
