@@ -28,9 +28,9 @@ export function registerRemoteRoutes(
 ): void {
   // ── Remote Auth, Tailscale Status & Info ──
   app.get('/api/auth/status', async (req, res) => {
+    // 이 길은 토큰 검사를 거치지 않는다. 무엇을 돌려줄지는 buildStatusInfo 가 토큰을 보고 정한다.
     const refresh = req.query.refresh === '1';
-    const ts = await getTailscaleStatus(refresh);
-    res.json(auth.buildInfo(req, ts));
+    res.json(await auth.buildStatusInfo(req, () => getTailscaleStatus(refresh)));
   });
 
   app.post('/api/auth/login', async (req, res) => {
