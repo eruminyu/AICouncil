@@ -338,6 +338,7 @@ npm start
 ```
 - **Windows 원클릭 스크립트**: `start-council-app.bat` (Edge 앱 창) / `start-council.bat` / `start-council-remote.bat`
 - **Linux / macOS 스크립트**: `./start-council.sh` (`--local-only`로 로컬 전용, `--remote`로 전체 인터페이스 바인딩)
+- **개발용 화면(5173)의 요청은 개발 모드에서만 받습니다**: `npm run dev` 는 서버를 `--dev-ui` 로 띄워 Vite 화면에서 온 요청을 받게 합니다. 빌드해서 띄운 서버(`npm start` · 실행 스크립트)와 실행 파일은 받지 않습니다. 서버와 Vite를 따로 띄운다면 서버 쪽에 `--dev-ui` 를 붙입니다.
 - **회의 도구를 고쳤다면**: `server/` 나 `shared/` 를 고친 뒤에는 `npm run build:skill` 로 스킬 폴더의 회의 도구(`skills/ai-council/scripts/aicouncil.mjs`)를 다시 묶어 함께 커밋합니다. 스킬 폴더만 받아 가는 사람은 이 파일을 실행하기 때문입니다. 잊으면 `npm test` 가 알려 줍니다.
 
 ### Electron 단독 앱 직접 실행 & 패키징

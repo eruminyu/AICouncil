@@ -344,6 +344,7 @@ npm start
 ```
 - **Windows one-click scripts**: `start-council-app.bat` (Edge app window) / `start-council.bat` / `start-council-remote.bat`
 - **Linux / macOS script**: `./start-council.sh` (`--local-only` for local only, `--remote` to bind all interfaces)
+- **Requests from the dev screen (5173) are accepted only in dev mode**: `npm run dev` starts the server with `--dev-ui` so that it accepts requests from the Vite screen. A built server (`npm start` · the start scripts) and the executable do not. If you start the server and Vite separately, add `--dev-ui` on the server side.
 - **If you changed the council tool**: after editing `server/` or `shared/`, rebuild the council tool in the skill folder (`skills/ai-council/scripts/aicouncil.mjs`) with `npm run build:skill` and commit it together. People who take only the skill folder run this file. If you forget, `npm test` tells you.
 
 ### Running and packaging the Electron standalone app

@@ -8,6 +8,7 @@ import {
   RemoteAuthManager,
   isLoopbackHostHeader,
   isOriginAllowed,
+  resolveBindOptions,
   splitHostHeader,
   type ServerBindOptions,
 } from './auth.js';
@@ -59,7 +60,6 @@ test('이 서버의 화면에서 온 요청은 출처 검사를 통과한다', (
     ['localhost 로 연 화면', { host: 'localhost:3847', origin: 'http://localhost:3847' }],
     ['이름만 다르게 부른 같은 PC', { host: '127.0.0.1:3847', origin: 'http://localhost:3847' }],
     ['IPv6 이름', { host: 'localhost:3847', origin: 'http://[::1]:3847' }],
-    ['개발용 Vite 화면', { host: '127.0.0.1:3847', origin: 'http://localhost:5173' }],
     ['Tailscale 주소로 직접 연 화면', { host: '100.101.102.103:3847', origin: 'http://100.101.102.103:3847', peer: '100.64.0.7' }],
     ['Tailscale Serve(Host 유지)', { host: 'my-pc.tail1234.ts.net', origin: 'https://my-pc.tail1234.ts.net' }],
     [
@@ -83,6 +83,46 @@ test('다른 곳에서 온 요청은 출처 검사에서 걸린다', () => {
   ];
   for (const [name, spec] of rejected) {
     assert.equal(isOriginAllowed(request(spec)), false, name);
+  }
+});
+
+test('개발용 Vite 화면(5173)은 --dev-ui 로 띄운 서버만 받는다', () => {
+  const vite: FakeRequest[] = [
+    { host: '127.0.0.1:3847', origin: 'http://localhost:5173' },
+    { host: '127.0.0.1:3847', origin: 'http://127.0.0.1:5173' },
+    { host: 'localhost:3847', origin: 'http://[::1]:5173' },
+  ];
+  for (const spec of vite) {
+    // 묶인 앱 · 빌드해서 띄운 서버: 이 PC에서 5173번으로 뜬 다른 개발 서버의 페이지일 수 있다.
+    assert.equal(isOriginAllowed(request(spec)), false, JSON.stringify(spec));
+    assert.equal(isOriginAllowed(request(spec), { devUi: true }), true, JSON.stringify(spec));
+  }
+  // 개발 모드라도 이 PC의 이름이 아닌 곳의 5173은 받지 않는다.
+  const foreign = { host: '127.0.0.1:3847', origin: 'http://evil.example:5173' };
+  assert.equal(isOriginAllowed(request(foreign), { devUi: true }), false);
+
+  // 검사를 거는 쪽(originGuard)이 서버를 띄운 방식을 그대로 따르는지
+  const passes = (bind: ServerBindOptions): boolean => {
+    let passed = false;
+    const res = { status: () => res, json: () => res };
+    new RemoteAuthManager(bind).originGuard(request(vite[0]) as unknown as Request, res as unknown as Response, (() => {
+      passed = true;
+    }) as NextFunction);
+    return passed;
+  };
+  assert.equal(passes(LOCAL_BIND), false);
+  assert.equal(passes({ ...LOCAL_BIND, devUi: true }), true);
+});
+
+test('개발 모드는 --dev-ui 를 붙여 띄웠을 때만 켜진다', () => {
+  const argv = process.argv;
+  try {
+    process.argv = ['node', 'index.js'];
+    assert.equal(resolveBindOptions().devUi, false);
+    process.argv = ['node', 'index.js', '--port', '3847', '--dev-ui'];
+    assert.equal(resolveBindOptions().devUi, true);
+  } finally {
+    process.argv = argv;
   }
 });
 
