@@ -123,7 +123,7 @@ AICouncil runs the local AI CLIs installed on your PC. The ones you want to use 
 > In a terminal (on Windows, find `PowerShell` or `Terminal` in the Start menu; on macOS, the `Terminal` app), you are ready if at least one of `claude --version`, `agy --version`, `codex --version` prints a version. A relay can start with 1; **a council needs 2 or more**.
 
 ### Step 2. Download and run the standalone app (Windows — no Node.js)
-1. From the **[latest GitHub Release](https://github.com/eruminyu/AICouncil/releases/latest)**, download **`AICouncil-1.2.0-Portable-x64.exe`**. *(Council mode is included from v1.1.0, and the fields for choosing a lineup and reasoning effort per council from v1.2.0. If you are on an older version, please download the new one.)*
+1. From the **[latest GitHub Release](https://github.com/eruminyu/AICouncil/releases/latest)**, download **`AICouncil-1.2.1-Portable-x64.exe`**. *(Council mode is included from v1.1.0, the fields for choosing a lineup and reasoning effort per council from v1.2.0, and the check that blocks requests from other websites from v1.2.1. If you are on an older version, please download the new one.)*
 2. Put the downloaded `.exe` in any folder and **double-click** it. *(The app window opens without a separate installation.)*
    - *Windows SmartScreen*: this is a personal open-source app (not code-signed), so a *"Windows protected your PC"* popup may appear the first time. Click **`More info` → `Run anyway`**. The `Run anyway` button only appears after you click `More info`. If it still does not appear, the security policy of a PC managed by your company or school is preventing the warning from being skipped; ask the PC administrator, or run from source as described in the developer section below.
    - While the app is running, the system tray icon (bottom right) offers **hide to tray (keeps the remote server running)** / **open in browser** / **open config folder**.
@@ -285,7 +285,7 @@ The screen app (the standalone `.exe` · `npm start` · `npm run dev`) starts a 
 - **What can be done through this server**: everything the screen does. Command execution in the built-in console, reading project files, and running AIs all go through it.
 - **Other websites cannot call this server**: to stop another web page opened in the browser from quietly sending requests to `127.0.0.1:3847`, requests that come from a page that is not the AICouncil screen are refused. Requests that got in by faking the address name (the trick called DNS rebinding) are asked for the token even though they come from the same PC.
 
-> **If you are on v1.2.0 or earlier, please move to a new version.** v1.0.0 through v1.2.0 lack the last check above. The server in those versions also accepts requests from other websites, so if you open a malicious web page in a browser on the same PC while the app is running, that page can send commands to the app (unless the browser happens to block it). It is blocked from v1.2.1. If you run from source, `git pull` and run `npm run setup` again.
+> **If you are on v1.2.0 or earlier, please move to a new version.** v1.0.0 through v1.2.0 lack the last check above. The server in those versions also accepts requests from other websites, so if you open a malicious web page in a browser on the same PC while the app is running, that page can send commands to the app (unless the browser happens to block it). It is blocked from v1.2.1. With the released v1.2.0 executable we reproduced a web page at another address actually running a command and reading the settings, and confirmed that the same attempt is blocked with the v1.2.1 executable. If you run from source, `git pull` and run `npm run setup` again.
 
 ---
 
@@ -344,6 +344,7 @@ npm start
 ```
 - **Windows one-click scripts**: `start-council-app.bat` (Edge app window) / `start-council.bat` / `start-council-remote.bat`
 - **Linux / macOS script**: `./start-council.sh` (`--local-only` for local only, `--remote` to bind all interfaces)
+- **Requests from the dev screen (5173) are accepted only in dev mode**: `npm run dev` starts the server with `--dev-ui` so that it accepts requests from the Vite screen. A built server (`npm start` · the start scripts) and the executable do not. If you start the server and Vite separately, add `--dev-ui` on the server side.
 - **If you changed the council tool**: after editing `server/` or `shared/`, rebuild the council tool in the skill folder (`skills/ai-council/scripts/aicouncil.mjs`) with `npm run build:skill` and commit it together. People who take only the skill folder run this file. If you forget, `npm test` tells you.
 
 ### Running and packaging the Electron standalone app

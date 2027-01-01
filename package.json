@@ -1,6 +1,6 @@
 {
   "name": "ai-council",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "Local & Tailscale remote multi-agent AI orchestrator (Handoff Relay, Moderated Council, Build & Review + Slash Commands + PowerShell/CMD Console) for Claude Code, AGY, and Codex CLIs",
   "type": "module",
@@ -13,7 +13,7 @@
   },
   "scripts": {
     "dev": "concurrently -k -n server,web -c cyan,magenta \"npm run dev:server\" \"npm run dev:web\"",
-    "dev:server": "tsx watch server/index.ts",
+    "dev:server": "tsx watch server/index.ts --dev-ui",
     "dev:web": "vite",
     "build": "npm run build:web && npm run build:server",
     "build:web": "vite build",

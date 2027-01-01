@@ -32,6 +32,11 @@ export interface ServerBindOptions {
   remoteEnabled: boolean; // true when bound to 0.0.0.0 / non-loopback primary
   localOnly: boolean; // explicitly disable Tailscale listener
   tailscaleRequested: boolean; // --tailscale flag
+  /**
+   * --dev-ui: 개발용 Vite 화면(5173)에서 온 요청도 받는다. `npm run dev` 만 붙인다.
+   * 묶인 앱이나 빌드해서 띄운 서버에서는 꺼져 있어야 한다(isOriginAllowed 의 ③ 참고).
+   */
+  devUi?: boolean;
   envToken?: string;
 }
 
@@ -42,11 +47,14 @@ export function resolveBindOptions(): ServerBindOptions {
   let cliRemote = false;
   let cliLocalOnly = false;
   let cliTailscale = false;
+  let cliDevUi = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--remote') {
       cliRemote = true;
+    } else if (arg === '--dev-ui') {
+      cliDevUi = true;
     } else if (arg === '--local-only') {
       cliLocalOnly = true;
     } else if (arg === '--tailscale') {
@@ -78,6 +86,8 @@ export function resolveBindOptions(): ServerBindOptions {
     remoteEnabled,
     localOnly: cliLocalOnly || envLocalOnly,
     tailscaleRequested: cliTailscale,
+    // 환경 변수로는 켜지 않는다. 켜는 길이 하나여야 묶인 앱에서 실수로 켜질 일이 없다.
+    devUi: cliDevUi,
     envToken,
   };
 }
@@ -228,9 +238,10 @@ export function isTailscaleServeRequest(req: http.IncomingMessage): boolean {
  * 브라우저가 붙이는 Origin(요청을 보낸 페이지의 주소)을 보고, 이 서버의 화면에서 온 요청인지 가린다.
  *
  * 같은 PC에서 온 요청은 토큰 없이 받는다. 그래서 출처를 보지 않으면 사용자가 연 아무 웹페이지나
- * 사용자의 브라우저를 거쳐 이 서버에 명령 실행을 시킬 수 있다. 받는 출처는 넷뿐이다.
+ * 사용자의 브라우저를 거쳐 이 서버에 명령 실행을 시킬 수 있다. 받는 출처는 넷뿐이고,
+ * 그중 ③은 개발 모드로 띄운 서버(devUi)에서만 받는다.
  */
-export function isOriginAllowed(req: http.IncomingMessage): boolean {
+export function isOriginAllowed(req: http.IncomingMessage, opts: { devUi?: boolean } = {}): boolean {
   const origin = req.headers.origin;
   // 명령줄 · 스크립트 같은 브라우저 밖의 호출과 같은 출처의 GET에는 Origin이 없다.
   if (!origin) return true;
@@ -249,8 +260,13 @@ export function isOriginAllowed(req: http.IncomingMessage): boolean {
   const originHostname = originUrl.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   const target = splitHostHeader(reqHost);
   if (isLoopbackName(originHostname) && isLoopbackName(target.hostname)) {
-    // ② 같은 PC에서 이름만 다르게 부른 경우(localhost ↔ 127.0.0.1) ③ 개발용 Vite 화면(5173)
-    if ((originUrl.port && originUrl.port === target.port) || originUrl.port === '5173') {
+    // ② 같은 PC에서 이름만 다르게 부른 경우(localhost ↔ 127.0.0.1)
+    if (originUrl.port && originUrl.port === target.port) {
+      return true;
+    }
+    // ③ 개발용 Vite 화면(5173). 묶인 앱까지 받으면 이 PC에서 5173번으로 뜬 아무 개발 서버의
+    //    페이지(그 페이지에 섞인 남의 스크립트 포함)가 이 서버에 명령을 보낼 수 있다.
+    if (opts.devUi && originUrl.port === '5173') {
       return true;
     }
   }
@@ -441,7 +457,7 @@ export class RemoteAuthManager {
    * 미리 묻는 요청(preflight)에도 허용 머리글이 나가지 않는다.
    */
   originGuard = (req: Request, res: Response, next: NextFunction): void => {
-    if (isOriginAllowed(req)) {
+    if (isOriginAllowed(req, { devUi: this.bind.devUi })) {
       next();
       return;
     }
