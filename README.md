@@ -1,5 +1,7 @@
 # AICouncil
 
+**한국어** · [English](README.en.md)
+
 > **Claude Code · AGY · Codex**를 복사·붙여넣기 없이 한 화면에서 팀처럼 협업시키는 로컬 & 원격 멀티-AI 오케스트레이터 데스크톱 앱
 
 - **별도 API 키 / 추가 결제 없음**: 이미 PC에 설치·로그인해 둔 로컬 AI CLI 세션을 그대로 사용합니다.
