@@ -93,6 +93,9 @@ export function setCustomFolderPicker(
 }
 
 const app = express();
+// 다른 웹사이트에서 온 요청은 여기서 끊는다. 아래 cors는 요청의 출처를 그대로 되돌려 주므로,
+// 이 검사가 앞에 없으면 아무 웹페이지나 이 서버의 응답을 읽고 명령을 보낼 수 있다.
+app.use(auth.originGuard);
 app.use(cors({ origin: true, credentials: true }));
 app.use(express.json({ limit: '14mb' }));
 app.use(auth.middleware);

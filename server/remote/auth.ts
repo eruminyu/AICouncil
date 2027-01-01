@@ -12,6 +12,20 @@ import { isTailscaleIp } from './tailscale.js';
 
 const COOKIE_NAME = 'aicouncil_token';
 
+/** 토큰을 확인하지 못한 쪽에 주는 빈 Tailscale 상태. 이 PC의 주소와 망 안의 기기 목록이 담기지 않는다. */
+const HIDDEN_TAILSCALE_STATUS: TailscaleStatus = {
+  installed: false,
+  running: false,
+  backendState: '',
+  binaryPath: null,
+  selfHostName: '',
+  selfDnsName: '',
+  selfIp: null,
+  selfIps: [],
+  selfOs: '',
+  peers: [],
+};
+
 export interface ServerBindOptions {
   host: string;
   port: number;
@@ -177,45 +191,74 @@ export function extractTokenFromRequest(req: http.IncomingMessage): string {
   return '';
 }
 
+/** Host 머리글("이름:포트", IPv6는 "[::1]:포트")을 이름과 포트로 나눈다. 읽지 못하면 빈 값. */
+export function splitHostHeader(value?: string | null): { hostname: string; port: string } {
+  const raw = (value || '').trim().toLowerCase();
+  if (!raw) return { hostname: '', port: '' };
+  if (raw.startsWith('[')) {
+    const end = raw.indexOf(']');
+    if (end === -1) return { hostname: '', port: '' };
+    const rest = raw.slice(end + 1);
+    return { hostname: raw.slice(1, end), port: rest.startsWith(':') ? rest.slice(1) : '' };
+  }
+  const idx = raw.lastIndexOf(':');
+  if (idx === -1) return { hostname: raw, port: '' };
+  return { hostname: raw.slice(0, idx), port: raw.slice(idx + 1) };
+}
+
+function isLoopbackName(hostname: string): boolean {
+  return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1';
+}
+
+/** 요청의 Host가 이 PC 자신을 가리키는 이름(127.0.0.1 · localhost · ::1)인지. */
+export function isLoopbackHostHeader(value?: string | null): boolean {
+  return isLoopbackName(splitHostHeader(value).hostname);
+}
+
 /**
- * CSWSH defense: validate browser Origin header on WebSocket upgrades so arbitrary
- * third-party web pages cannot silently open a terminal socket to AICouncil.
+ * Tailscale Serve가 넘겨준 요청인지. 이 요청은 주소로는 같은 PC에서 온 것처럼 보이지만 실제로는 다른 기기의 것이다.
+ * (`Tailscale-User-Login` 머리글이 붙거나 Host가 `*.ts.net` 이다.)
+ */
+export function isTailscaleServeRequest(req: http.IncomingMessage): boolean {
+  const host = (req.headers.host || '').toLowerCase();
+  return Boolean(req.headers['tailscale-user-login']) || host.includes('.ts.net');
+}
+
+/**
+ * 브라우저가 붙이는 Origin(요청을 보낸 페이지의 주소)을 보고, 이 서버의 화면에서 온 요청인지 가린다.
+ *
+ * 같은 PC에서 온 요청은 토큰 없이 받는다. 그래서 출처를 보지 않으면 사용자가 연 아무 웹페이지나
+ * 사용자의 브라우저를 거쳐 이 서버에 명령 실행을 시킬 수 있다. 받는 출처는 넷뿐이다.
  */
 export function isOriginAllowed(req: http.IncomingMessage): boolean {
   const origin = req.headers.origin;
+  // 명령줄 · 스크립트 같은 브라우저 밖의 호출과 같은 출처의 GET에는 Origin이 없다.
   if (!origin) return true;
+  let originUrl: URL;
   try {
-    const originUrl = new URL(origin);
-    const reqHost = (req.headers.host || '').toLowerCase();
-    if (reqHost && originUrl.host.toLowerCase() === reqHost) {
-      return true;
-    }
-    const originHostname = originUrl.hostname.toLowerCase();
-    // Tailscale MagicDNS (*.ts.net) — including Tailscale Serve HTTPS proxy
-    if (originHostname.endsWith('.ts.net')) {
-      return true;
-    }
-    // Tailscale 100.64.0.0/10 IP
-    if (isTailscaleIp(originHostname)) {
-      return true;
-    }
-    // Vite dev server on localhost/127.0.0.1:5173
-    if (
-      (originHostname === 'localhost' ||
-        originHostname === '127.0.0.1' ||
-        originHostname === '[::1]') &&
-      (originUrl.port === '5173' || originUrl.port === reqHost.split(':')[1])
-    ) {
-      return true;
-    }
-    const reqHostname = reqHost.split(':')[0];
-    if (reqHostname && originHostname === reqHostname) {
-      return true;
-    }
-    return false;
+    originUrl = new URL(origin);
   } catch {
+    // 출처를 숨긴 페이지가 보내는 "null" 도 여기로 온다.
     return false;
   }
+  const reqHost = (req.headers.host || '').trim().toLowerCase();
+  // ① 이 서버가 내준 화면(주소가 무엇이든 Host와 같으면 같은 화면이다)
+  if (reqHost && originUrl.host.toLowerCase() === reqHost) {
+    return true;
+  }
+  const originHostname = originUrl.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const target = splitHostHeader(reqHost);
+  if (isLoopbackName(originHostname) && isLoopbackName(target.hostname)) {
+    // ② 같은 PC에서 이름만 다르게 부른 경우(localhost ↔ 127.0.0.1) ③ 개발용 Vite 화면(5173)
+    if ((originUrl.port && originUrl.port === target.port) || originUrl.port === '5173') {
+      return true;
+    }
+  }
+  // ④ Tailscale Serve를 거쳐 온 화면. 넘겨받은 요청일 때만 받는다(아무 *.ts.net 페이지나 받지 않는다).
+  if (isTailscaleServeRequest(req) && originHostname.endsWith('.ts.net')) {
+    return true;
+  }
+  return false;
 }
 
 export class RemoteAuthManager {
@@ -257,15 +300,6 @@ export class RemoteAuthManager {
     return this.activeToken;
   }
 
-  /**
-   * True when the request arrived via Tailscale Serve reverse proxy on loopback
-   * (`Tailscale-User-Login` header or non-local Host `*.ts.net`).
-   */
-  private isProxiedViaTailscaleServe(req: http.IncomingMessage): boolean {
-    const host = (req.headers.host || '').toLowerCase();
-    return Boolean(req.headers['tailscale-user-login']) || host.includes('.ts.net');
-  }
-
   isPeerAllowed(req: http.IncomingMessage): boolean {
     const remoteIp = req.socket?.remoteAddress;
     if (isLoopbackAddress(remoteIp)) return true;
@@ -278,10 +312,15 @@ export class RemoteAuthManager {
   }
 
   requiresAuthForRequest(req: http.IncomingMessage): boolean {
-    if (this.isProxiedViaTailscaleServe(req)) {
+    if (isTailscaleServeRequest(req)) {
       return true;
     }
-    return !isLoopbackAddress(req.socket?.remoteAddress);
+    if (!isLoopbackAddress(req.socket?.remoteAddress)) {
+      return true;
+    }
+    // 같은 PC에서 왔어도 Host가 이 PC의 이름이 아니면 토큰을 요구한다. 웹페이지가 자기 도메인 이름을
+    // 127.0.0.1 로 바꿔 쳐서 브라우저를 이 서버에 닿게 하는 수법(DNS 리바인딩)이 이 모양으로 온다.
+    return !isLoopbackHostHeader(req.headers.host);
   }
 
   isAuthenticated(req: http.IncomingMessage): boolean {
@@ -332,19 +371,13 @@ export class RemoteAuthManager {
     const sshTunnelCommand = `ssh -L ${this.bind.port}:127.0.0.1:${this.bind.port} ${username}@${sshHostTarget}`;
     const tailscaleServeCommand = `tailscale serve --bg http://127.0.0.1:${this.bind.port}`;
 
-    const remoteMode: RemoteAccessInfo['remoteMode'] = this.bind.remoteEnabled
-      ? 'all-interfaces'
-      : this.tailscaleBindIp
-        ? 'tailscale'
-        : 'local-only';
-
     return {
       host: this.bind.host,
       port: this.bind.port,
       platform: process.platform,
       hostname,
       username,
-      remoteMode,
+      remoteMode: this.currentRemoteMode(),
       remoteEnabled: this.bind.remoteEnabled || Boolean(this.tailscaleBindIp),
       tailscaleBound: Boolean(this.tailscaleBindIp) || this.bind.remoteEnabled,
       tailscaleBindIp: this.tailscaleBindIp,
@@ -358,6 +391,64 @@ export class RemoteAuthManager {
       tailscale,
     };
   }
+
+  private currentRemoteMode(): RemoteAccessInfo['remoteMode'] {
+    return this.bind.remoteEnabled ? 'all-interfaces' : this.tailscaleBindIp ? 'tailscale' : 'local-only';
+  }
+
+  /**
+   * 토큰을 확인하지 못한 요청에 돌려주는 정보. 로그인 화면을 그리는 데 필요한 것만 담는다.
+   * 이 PC의 이름 · 계정 이름 · 주소 · Tailscale 기기 목록은 토큰을 가진 쪽에만 준다.
+   * /api/auth/status 는 토큰 검사를 거치지 않는 길이라, 비우지 않으면 같은 망의 아무 기기나 읽어 간다.
+   */
+  buildPublicInfo(req: http.IncomingMessage): RemoteAccessInfo {
+    return {
+      host: '',
+      port: this.bind.port,
+      platform: process.platform,
+      hostname: '',
+      username: '',
+      remoteMode: this.currentRemoteMode(),
+      remoteEnabled: this.bind.remoteEnabled || Boolean(this.tailscaleBindIp),
+      tailscaleBound: Boolean(this.tailscaleBindIp) || this.bind.remoteEnabled,
+      tailscaleBindIp: null,
+      requiresAuth: this.requiresAuthForRequest(req),
+      authenticated: false,
+      tailscaleUrls: [],
+      lanUrls: [],
+      sshTunnelCommand: '',
+      tailscaleServeCommand: '',
+      tailscale: HIDDEN_TAILSCALE_STATUS,
+    };
+  }
+
+  /**
+   * /api/auth/status 의 응답. 토큰을 확인한 쪽에만 전체 정보를 주고, Tailscale 상태도 그때만 알아본다
+   * (확인하지 못한 쪽의 요청으로 tailscale 명령을 돌리지 않는다).
+   */
+  async buildStatusInfo(
+    req: http.IncomingMessage,
+    loadTailscale: () => Promise<TailscaleStatus>
+  ): Promise<RemoteAccessInfo> {
+    if (!this.isAuthenticated(req)) {
+      return this.buildPublicInfo(req);
+    }
+    return this.buildInfo(req, await loadTailscale());
+  }
+
+  /**
+   * 다른 웹사이트에서 온 요청을 맨 앞에서 거절한다. CORS 응답을 만드는 단계보다 먼저 걸어야
+   * 미리 묻는 요청(preflight)에도 허용 머리글이 나가지 않는다.
+   */
+  originGuard = (req: Request, res: Response, next: NextFunction): void => {
+    if (isOriginAllowed(req)) {
+      next();
+      return;
+    }
+    res.status(403).json({
+      error: '이 주소의 페이지에서 온 요청은 받지 않습니다. AICouncil 화면에서 다시 시도해 주세요.',
+    });
+  };
 
   middleware = (req: Request, res: Response, next: NextFunction): void => {
     if (!this.isPeerAllowed(req)) {

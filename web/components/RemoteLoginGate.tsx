@@ -59,7 +59,8 @@ export function RemoteLoginGate({ info, onAuthenticated }: RemoteLoginGateProps)
           <div>
             <div style={{ fontWeight: 700, fontSize: 17 }}>AICouncil 원격 접속 인증</div>
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              호스트: {info.hostname} ({info.platform})
+              {/* 서버는 토큰을 확인하기 전에는 PC 이름을 알려 주지 않으므로, 브라우저가 접속한 주소를 보여 준다. */}
+              접속한 주소: {window.location.host} ({info.platform})
             </div>
           </div>
         </div>

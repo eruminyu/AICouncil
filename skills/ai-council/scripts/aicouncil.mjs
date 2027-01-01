@@ -272,7 +272,7 @@ function councilBuiltinGlossary(kind) {
 import { execFile as execFile3 } from "node:child_process";
 import { promisify as promisify3 } from "node:util";
 import fs7 from "node:fs/promises";
-import os6 from "node:os";
+import os7 from "node:os";
 import path7 from "node:path";
 
 // server/adapters/claude.ts
@@ -1943,10 +1943,59 @@ ${req.prompt}` : `${readOnlyNotice}${ultraPrefix}${req.prompt}`;
 
 // server/adapters/codex.ts
 import fs6 from "node:fs/promises";
-import os5 from "node:os";
+import os6 from "node:os";
 import path6 from "node:path";
 import crypto4 from "node:crypto";
 import { createInterface as createInterface3 } from "node:readline";
+
+// server/adapters/codexEffort.ts
+import os5 from "node:os";
+var effortFlagSupport = /* @__PURE__ */ new Map();
+function readCodexExecHelp(binary) {
+  return new Promise((resolve, reject) => {
+    const child = spawnCrossPlatform({ binary, args: ["exec", "--help"], cwd: os5.tmpdir() });
+    let text = "";
+    const timer = setTimeout(() => {
+      void killProcessTree(child);
+      reject(new Error("codex exec --help 가 제때 끝나지 않았습니다."));
+    }, 15e3);
+    child.stdout?.on("data", (d) => {
+      text += d.toString("utf8");
+    });
+    child.stderr?.on("data", (d) => {
+      text += d.toString("utf8");
+    });
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", () => {
+      clearTimeout(timer);
+      resolve(text);
+    });
+    child.stdin?.end();
+  });
+}
+function detectCodexEffortFlag(binary, readHelp = readCodexExecHelp) {
+  let pending = effortFlagSupport.get(binary);
+  if (!pending) {
+    pending = readHelp(binary).then(
+      (help) => /^\s*(-\w,\s+)?--effort\b/m.test(help),
+      () => {
+        effortFlagSupport.delete(binary);
+        return false;
+      }
+    );
+    effortFlagSupport.set(binary, pending);
+  }
+  return pending;
+}
+function codexEffortArgs(effort, supportsEffortFlag) {
+  if (!effort) return [];
+  return supportsEffortFlag ? ["--effort", effort] : ["-c", `model_reasoning_effort="${effort}"`];
+}
+
+// server/adapters/codex.ts
 function nowTime3() {
   return (/* @__PURE__ */ new Date()).toTimeString().slice(0, 8);
 }
@@ -1964,7 +2013,7 @@ var CodexAdapter = class {
       console.log(`[${item.time}] [CODEX] ${text}`);
       req.onActivity?.(item);
     };
-    const tmpPrefix = path6.join(os5.tmpdir(), `aicouncil-codex-${crypto4.randomUUID()}`);
+    const tmpPrefix = path6.join(os6.tmpdir(), `aicouncil-codex-${crypto4.randomUUID()}`);
     const lastMsgFile = `${tmpPrefix}-last.txt`;
     let schemaFile = null;
     try {
@@ -1987,7 +2036,7 @@ var CodexAdapter = class {
       const ultraCodexEffort = selectedModel.toLowerCase().includes("luna") ? "max" : "ultra";
       const effectiveEffort = req.ultraBoost ? ultraCodexEffort : req.agentConfig.effort?.trim();
       if (effectiveEffort) {
-        args.push("-c", `model_reasoning_effort="${effectiveEffort}"`);
+        args.push(...codexEffortArgs(effectiveEffort, await detectCodexEffortFlag(binary)));
       }
       if (req.jsonSchema) {
         schemaFile = `${tmpPrefix}-schema.json`;
@@ -2215,7 +2264,7 @@ async function listClaudeModels() {
     "claude-sonnet-5-5",
     "claude-haiku-5-5"
   ]);
-  const claudeDir = path7.join(os6.homedir(), ".claude");
+  const claudeDir = path7.join(os7.homedir(), ".claude");
   try {
     const settingsRaw = await fs7.readFile(path7.join(claudeDir, "settings.json"), "utf8");
     const settings = JSON.parse(settingsRaw);
@@ -2259,7 +2308,7 @@ async function listClaudeModels() {
   return [...aliases, ...concreteOptions];
 }
 async function listCodexModels() {
-  const cachePath = path7.join(os6.homedir(), ".codex", "models_cache.json");
+  const cachePath = path7.join(os7.homedir(), ".codex", "models_cache.json");
   try {
     const raw = await fs7.readFile(cachePath, "utf8");
     const parsed = JSON.parse(raw);

@@ -161,6 +161,8 @@ npm run setup
 - 회의에 쓸 모델과 추론 강도는 **회의마다 사용자가 고릅니다.** 스킬 · 명령줄 · Orca 패널 · 앱 화면 네 입구가 모두 엔진의 같은 검사(고른 값 `lineup` 이 없으면 시작하지 않음)를 거칩니다. 입구를 더하거나 고칠 때 기본값을 채워 넣어 이 질문을 건너뛰게 만들지 않습니다. 고른 값을 자리별 모델 · 강도로 푸는 계산은 `server/engine/councilLineup.ts` 한곳에 있고, 미리 보여 줄 때와 실제로 시작할 때가 같은 함수(`resolveLineupChoice`)를 씁니다.
 - 명령줄 도구가 쓰는 코드(`server/` · `shared/`)를 고쳤으면 `npm run build:skill` 을 실행하고, 바뀐 `skills/ai-council/scripts/aicouncil.mjs` 를 함께 커밋합니다. 스킬 폴더만 받아 가는 사람은 이 파일을 실행하기 때문입니다. 잊으면 `npm test` 가 알려 줍니다.
 - 명령줄 도구는 Node 기본 기능만 씁니다. 바깥 패키지를 불러오게 만들지 않습니다(스킬 폴더에는 `node_modules` 가 없습니다).
+- 화면 앱의 서버(`server/index.ts`)는 명령 실행과 파일 읽기까지 하는 길을 엽니다. 다른 웹사이트에서 온 요청을 끊는 검사(`auth.originGuard`)는 `cors` 보다 앞에, 토큰 검사(`auth.middleware`)는 모든 경로보다 앞에 둡니다. 이 순서를 바꾸거나 둘을 거치지 않는 길(웹소켓 등)을 더하지 않습니다. 상태를 바꾸는 일은 GET으로 받지 않습니다(브라우저는 다른 사이트가 보낸 GET에 출처를 붙이지 않아 이 검사로 걸러지지 않습니다). 허용 규칙은 `server/remote/auth.ts` 의 `isOriginAllowed` 한곳에 있고, `server/remote/auth.test.ts` 가 지킵니다.
 - 스킬 원본은 어느 컴퓨터에서 읽어도 되도록 회의 도구의 자리를 `<스킬 폴더>/scripts/aicouncil.mjs` 꼴로만 적습니다(설치할 때 이 글자 전체가 실제 경로로 바뀝니다). 원본을 고친 뒤에는 설치를 다시 실행해야 설치된 글이 바뀝니다.
+- `README.md`(한국어)가 원본이고 `README.en.md` 는 그 번역입니다. `README.md` 를 고치면 같은 자리를 `README.en.md` 에도 반영합니다(절의 순서가 같습니다). 영문 쪽에만 내용을 따로 더하지 않습니다.
 - 실제 AI를 부르는 시험은 사용량이 듭니다. 꼭 필요하면 값싼 모델로 맞춘 설정 폴더를 따로 만들어 환경 변수 `AICOUNCIL_DATA_DIR` 로 지정하고 합니다.
 - 기존 파일의 줄바꿈 방식(CRLF · LF)을 바꾸지 않습니다.

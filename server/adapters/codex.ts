@@ -7,6 +7,7 @@ import type { ActivityItem, TurnUsage } from '../../shared/types.js';
 import type { AgentAdapter, AgentRunRequest, AgentRunResult } from './types.js';
 import { findBinary, killProcessTree, spawnCrossPlatform } from '../utils/windows.js';
 import { createEmptyUsage, detectRateLimit } from '../usage/tracker.js';
+import { codexEffortArgs, detectCodexEffortFlag } from './codexEffort.js';
 
 function nowTime(): string {
   return new Date().toTimeString().slice(0, 8);
@@ -56,7 +57,7 @@ export class CodexAdapter implements AgentAdapter {
       const ultraCodexEffort = selectedModel.toLowerCase().includes('luna') ? 'max' : 'ultra';
       const effectiveEffort = req.ultraBoost ? ultraCodexEffort : req.agentConfig.effort?.trim();
       if (effectiveEffort) {
-        args.push('-c', `model_reasoning_effort="${effectiveEffort}"`);
+        args.push(...codexEffortArgs(effectiveEffort, await detectCodexEffortFlag(binary)));
       }
 
       if (req.jsonSchema) {
